@@ -46,13 +46,13 @@ Coordinate system (consistent with wing_solidworks.py)
 
 Usage
 -----
-    python fuselage_sw.py                              # defaults, builds in SolidWorks
-    python fuselage_sw.py -L 4000 -W 450 -H 520
-    python fuselage_sw.py --config fuselage.json       # parameters from JSON
-    python fuselage_sw.py --dry-run --plot             # geometry check only
-    python fuselage_sw.py --save C:\\work\\fuselage.SLDPRT
-    python fuselage_sw.py --new-part                   # always start a new part
-    python fuselage_sw.py --cad catia                  # build in CATIA V5 instead
+    python src/fuselage_sw.py                              # defaults, builds in SolidWorks
+    python src/fuselage_sw.py -L 4000 -W 450 -H 520
+    python src/fuselage_sw.py --config fuselage.json       # parameters from JSON
+    python src/fuselage_sw.py --dry-run --plot             # geometry check only
+    python src/fuselage_sw.py --save C:\\work\\fuselage.SLDPRT
+    python src/fuselage_sw.py --new-part                   # always start a new part
+    python src/fuselage_sw.py --cad catia                  # build in CATIA V5 instead
 
 Example fuselage.json (any subset of FuselageParams fields):
     {"length_mm": 4000, "max_width_mm": 420, "max_height_mm": 520,
@@ -72,6 +72,8 @@ import sys
 from dataclasses import asdict, dataclass, fields
 
 import numpy as np
+
+from paths import output_path
 
 
 # =============================================================================
@@ -739,7 +741,7 @@ def main(argv=None):
     ap.add_argument("--new-part", action="store_true",
                     help="always create a new part instead of using the active one")
     ap.add_argument("--dry-run", action="store_true", help="geometry only, no CAD")
-    ap.add_argument("--plot", action="store_true", help="save fuselage_preview.png")
+    ap.add_argument("--plot", action="store_true", help="save output/fuselage_preview.png")
     args = ap.parse_args(argv)
 
     p = load_params(args)
@@ -750,7 +752,7 @@ def main(argv=None):
     print_summary(p, lay, stations, props, notes)
 
     if args.plot:
-        plot_fuselage(p, lay, stations, "fuselage_preview.png")
+        plot_fuselage(p, lay, stations, output_path("fuselage_preview.png"))
     if args.dry_run:
         return 0
     if sys.platform != "win32":

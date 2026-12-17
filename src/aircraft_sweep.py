@@ -23,9 +23,9 @@ The sweep definition is stored in the configuration file under "sweep":
                           {"param": "tail.configuration", "values": ["conventional", "v_tail"]}]}
 
 Usage:
-  python aircraft_sweep.py run   [--config FILE] [--vary wing.span_mm=3000:5000:5 ...]
+  python src/aircraft_sweep.py run   [--config FILE] [--vary wing.span_mm=3000:5000:5 ...]
                                  [--mode grid|linked|random] [--samples N] [--out DIR]
-  python aircraft_sweep.py build DIR [--keep-open] [--cad solidworks|catia]
+  python src/aircraft_sweep.py build DIR [--keep-open] [--cad solidworks|catia]
                                                        # build every design_*.json in DIR
 """
 

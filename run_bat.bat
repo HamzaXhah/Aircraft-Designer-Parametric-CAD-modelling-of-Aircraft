@@ -63,7 +63,7 @@ if /i "%~1"=="--install" (
 
 rem ---- 3. start the GUI ------------------------------------------------------
 echo Starting Aircraft Designer ...
-"%PY%" aircraft_gui.py %*
+"%PY%" src\aircraft_gui.py %*
 if errorlevel 1 (
     echo.
     echo Aircraft Designer stopped with an error - see the messages above.

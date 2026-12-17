@@ -8,7 +8,7 @@ edit every parameter in a desktop GUI with live validation and a three-view
 preview. A design sweep can generate whole families of aircraft. Only designs
 that satisfy every parameter limit and every cross-component rule are built.
 
-![Default aircraft: top, side and front view](aircraft_preview.png)
+![Default aircraft: top, side and front view](docs/images/aircraft_preview.png)
 
 *The default design: a 3.6 m span, high-wing UAV with a conventional tail.*
 
@@ -19,6 +19,7 @@ that satisfy every parameter limit and every cross-component rule are built.
 - [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
+- [Stand-alone app for PCs without Python](#stand-alone-app-for-pcs-without-python)
 - [Quick start](#quick-start)
 - [Project structure](#project-structure)
 - [How the aircraft is built](#how-the-aircraft-is-built)
@@ -39,7 +40,7 @@ that satisfy every parameter limit and every cross-component rule are built.
 
 ## Features
 
-- **One configuration file.** [`aircraft_config.json`](aircraft_config.json)
+- **One configuration file.** [`aircraft_config.json`](configs/aircraft_config.json)
   defines every geometric parameter of the wing, fuselage and tail. Each
   parameter has its own allowed range, and 23 cross-component rules keep the
   three parts compatible.
@@ -106,7 +107,7 @@ Later runs start straight away. The packages are reinstalled only when
 
 ```bat
 run_bat.bat                 :: start the GUI
-run_bat.bat my_uav.json     :: start the GUI with another configuration
+run_bat.bat configs\my_uav.json :: start the GUI with another configuration
 run_bat.bat --install       :: only set up / update the environment
 ```
 
@@ -122,7 +123,7 @@ pip install -r requirements.txt
 To check that Python can reach SolidWorks:
 
 ```powershell
-python connect.py
+python tools/connect.py
 ```
 
 It attaches to a running SolidWorks (or starts one) and prints its revision.
@@ -132,56 +133,116 @@ administrator prompt with `cnext /regserver` (in CATIA's `win_b64\code\bin`).
 
 ---
 
+## Stand-alone app for PCs without Python
+
+[`packaging/build_exe.bat`](packaging/build_exe.bat) packages the Aircraft Designer with
+PyInstaller into a folder that runs on a 64-bit Windows 10 or 11 PC with no
+Python and no libraries installed, and needs no internet there.
+
+**On a PC with Python (needs internet once):** double-click `packaging\build_exe.bat`.
+It creates its own build environment (`.venv-build`), installs
+`requirements.txt` and PyInstaller, and builds from
+[`AircraftDesigner.spec`](packaging/AircraftDesigner.spec). The result:
+
+| Output | Contents |
+|---|---|
+| `dist\AircraftDesigner\` | `AircraftDesigner.exe`, the `_internal` folder (Python and all libraries), `aircraft_config.json` and this README |
+| `dist\AircraftDesigner-win64.zip` | the same folder, zipped (about 40 MB) |
+
+**On the offline PC:** copy the zip, unzip it anywhere you can write to (for
+example `Documents`, not `Program Files`), and double-click
+`AircraftDesigner.exe`. Keep the whole folder together: the exe needs its
+`_internal` folder.
+
+- **Configuration.** The app opens `aircraft_config.json` from its own
+  folder, and **Save** writes there. Your settings (the chosen CAD software)
+  are kept in `%APPDATA%\AircraftDesigner`, as with the Python version.
+- **CAD builds.** Building still needs SolidWorks or CATIA V5 installed on
+  that PC. The app runs each build as a second copy of itself
+  (`AircraftDesigner.exe --run aircraft_sw ...`), just as the Python version
+  runs `src/aircraft_sw.py`; the log shows that command.
+- **First start** takes a few seconds longer while matplotlib builds its
+  font cache.
+- **Antivirus.** Some scanners distrust new unsigned exes. If the app is
+  blocked, allow the folder, or sign the exe with your code-signing
+  certificate.
+
+Rebuild after changing the code: run `packaging\build_exe.bat` again (the `build`,
+`dist` and `.venv-build` folders are ignored by git).
+
+---
+
 ## Quick start
 
 **GUI (recommended):** double-click `run_bat.bat`, or
 
 ```powershell
-python aircraft_gui.py                      # opens aircraft_config.json
-python aircraft_gui.py my_uav.json          # or another configuration
+python src/aircraft_gui.py                  # opens configs/aircraft_config.json
+python src/aircraft_gui.py configs/my_uav.json # or another configuration
 ```
 
 **Command line:**
 
 ```powershell
-python aircraft_sw.py --check               # validate + full report, no SolidWorks
-python aircraft_sw.py --check --plot        # ... and write aircraft_preview.png
-python aircraft_sw.py                       # build in SolidWorks
-python aircraft_sw.py --cad catia           # build in CATIA V5
-python aircraft_sw.py --set wing.span_mm=4000 --set tail.configuration=v_tail
-python aircraft_sw.py --save C:\work\uav.SLDPRT --new-part
-python aircraft_sw.py --cad catia --save C:\work\uav.CATPart
+python src/aircraft_sw.py --check           # validate + full report, no SolidWorks
+python src/aircraft_sw.py --check --plot    # ... and write output/aircraft_preview.png
+python src/aircraft_sw.py                   # build in SolidWorks
+python src/aircraft_sw.py --cad catia       # build in CATIA V5
+python src/aircraft_sw.py --set wing.span_mm=4000 --set tail.configuration=v_tail
+python src/aircraft_sw.py --save C:\work\uav.SLDPRT --new-part
+python src/aircraft_sw.py --cad catia --save C:\work\uav.CATPart
 ```
 
 **Design sweep:**
 
 ```powershell
-python aircraft_sweep.py run --vary wing.span_mm=3000:4200:5 --vary tail.configuration=conventional,v_tail --out designs
-python aircraft_sweep.py build designs      # one .SLDPRT per valid design
-python aircraft_sweep.py build designs --cad catia   # one .CATPart per valid design
+python src/aircraft_sweep.py run --vary wing.span_mm=3000:4200:5 --vary tail.configuration=conventional,v_tail --out designs
+python src/aircraft_sweep.py build designs  # one .SLDPRT per valid design
+python src/aircraft_sweep.py build designs --cad catia   # one .CATPart per valid design
 ```
 
 ---
 
 ## Project structure
 
+```
+├── README.md
+├── requirements.txt          Python package requirements
+├── run_bat.bat               Windows launcher: sets up .venv, then starts the GUI
+├── src/                      all application code
+├── configs/                  aircraft configurations (JSON)
+├── docs/                     API references and images
+│   └── images/               preview images used in this README
+├── examples/parts/           sample SolidWorks parts
+├── tools/                    diagnostic scripts
+├── packaging/                stand-alone Windows app (PyInstaller)
+└── output/                   generated previews and exports (created on use, not in git)
+```
+
+Run every command from the project root, as in the examples
+(`python src/aircraft_sw.py ...`). The modules in `src/` import each other by
+name, so they work from any folder; the default configuration and the
+`output/` folder are found from `src/paths.py`.
+
 | File | Purpose |
 |---|---|
-| [`aircraft_config.json`](aircraft_config.json) | **The single source of truth:** all parameters with ranges, the constraint rules and the saved design sweep |
-| [`aircraft_gui.py`](aircraft_gui.py) | Desktop GUI: editing, live checks, preview, design sweep, build and export |
-| [`aircraft_sw.py`](aircraft_sw.py) | Loads and validates the configuration, integrates the three components, evaluates constraints, builds the aircraft in SolidWorks (or hands it to the CATIA builder), reports and plots |
-| [`catia_builder.py`](catia_builder.py) | CATIA V5 builder: the same wing, fuselage and tail geometry built in a CATPart through the CATIA COM API; used for the aircraft, the sweep and the component scripts |
-| [`aircraft_sweep.py`](aircraft_sweep.py) | Design sweep engine and CLI: sampling, checking, export, batch build |
-| [`wing_solidworks.py`](wing_solidworks.py) | Wing geometry (planform, airfoils, sections) and SolidWorks wing builder; also usable on its own |
-| [`fuselage_sw.py`](fuselage_sw.py) | Fuselage geometry (body lines, superellipse sections) and SolidWorks fuselage builder; also usable on its own |
-| [`tail_sw.py`](tail_sw.py) | Tail geometry (7 layouts, volume-coefficient sizing) and SolidWorks tail builder; also usable on its own |
-| [`solidworks_api.md`](solidworks_api.md) | Every SolidWorks API call the aircraft build makes, in build order, with a one-line explanation each |
-| [`catia_api.md`](catia_api.md) | Every CATIA V5 API call the aircraft build makes, in build order, with a one-line explanation each |
-| [`connect.py`](connect.py) | Small connection test for the SolidWorks COM interface |
-| [`requirements.txt`](requirements.txt) | Python package requirements |
-| [`run_bat.bat`](run_bat.bat) | Windows launcher: sets up `.venv` on the first run, then starts the GUI |
-| `*_preview.png` | Preview images written by the `--plot` options |
-| `*.SLDPRT`, `*.CATPart` | Saved SolidWorks / CATIA parts |
+| [`configs/aircraft_config.json`](configs/aircraft_config.json) | **The single source of truth:** all parameters with ranges, the constraint rules and the saved design sweep. Keep your own configurations (e.g. `my_uav.json`) next to it |
+| [`src/aircraft_gui.py`](src/aircraft_gui.py) | Desktop GUI: editing, live checks, preview, design sweep, build and export |
+| [`src/aircraft_sw.py`](src/aircraft_sw.py) | Loads and validates the configuration, integrates the three components, evaluates constraints, builds the aircraft in SolidWorks (or hands it to the CATIA builder), reports and plots |
+| [`src/catia_builder.py`](src/catia_builder.py) | CATIA V5 builder: the same wing, fuselage and tail geometry built in a CATPart through the CATIA COM API; used for the aircraft, the sweep and the component scripts |
+| [`src/aircraft_sweep.py`](src/aircraft_sweep.py) | Design sweep engine and CLI: sampling, checking, export, batch build |
+| [`src/wing_solidworks.py`](src/wing_solidworks.py) | Wing geometry (planform, airfoils, sections) and SolidWorks wing builder; also usable on its own |
+| [`src/fuselage_sw.py`](src/fuselage_sw.py) | Fuselage geometry (body lines, superellipse sections) and SolidWorks fuselage builder; also usable on its own |
+| [`src/tail_sw.py`](src/tail_sw.py) | Tail geometry (7 layouts, volume-coefficient sizing) and SolidWorks tail builder; also usable on its own |
+| [`src/paths.py`](src/paths.py) | Project folders in one place: project root, `configs/`, `output/` (or the exe's folder in the stand-alone app) |
+| [`docs/solidworks_api.md`](docs/solidworks_api.md) | Every SolidWorks API call the aircraft build makes, in build order, with a one-line explanation each |
+| [`docs/catia_api.md`](docs/catia_api.md) | Every CATIA V5 API call the aircraft build makes, in build order, with a one-line explanation each |
+| [`docs/images/`](docs/images/) | Aircraft, wing, fuselage and tail preview images |
+| [`examples/parts/`](examples/parts/) | Sample SolidWorks parts (`Wing.SLDPRT`, `simple_block.SLDPRT`) |
+| [`tools/connect.py`](tools/connect.py) | Small connection test for the SolidWorks COM interface |
+| [`packaging/build_exe.bat`](packaging/build_exe.bat) | Builds the stand-alone app with PyInstaller (`dist\AircraftDesigner\`, plus a zip) for PCs without Python |
+| [`packaging/AircraftDesigner.spec`](packaging/AircraftDesigner.spec) | PyInstaller build settings used by `build_exe.bat` |
+| `output/` | Preview images written by the `--plot` options; default folder for *Export image* / *Export report* in the GUI |
 
 The three component modules provide the geometry. `aircraft_sw.py` combines
 them, and the GUI and the sweep both use `aircraft_sw.py`, so every entry
@@ -249,7 +310,7 @@ Sign conventions:
    tail cone with `tail_vertical_pos`, the same way as the wing.
 6. **Derived values.** About 40 derived values are computed, such as wing area,
    MAC, tail arm, root fits, wing–tail gap and overall dimensions.
-   `python aircraft_sw.py --check` lists them all.
+   `python src/aircraft_sw.py --check` lists them all.
 7. **Check.** All constraint expressions and the hard fit checks are
    evaluated. The aircraft is only built if all of them pass.
 
@@ -257,7 +318,7 @@ Sign conventions:
 
 ## The configuration file
 
-[`aircraft_config.json`](aircraft_config.json) has six top-level entries:
+[`aircraft_config.json`](configs/aircraft_config.json) has six top-level entries:
 
 | Key | Content |
 |---|---|
@@ -480,7 +541,7 @@ as an error that names the parameters to change.
 
 ### Derived values available to constraints
 
-Run `python aircraft_sw.py --check` to see every derived value for the current
+Run `python src/aircraft_sw.py --check` to see every derived value for the current
 configuration. They include:
 
 - **Wing:** `wing_area_mm2`, `wing_root_chord_mm`, `wing_tip_chord_mm`,
@@ -503,7 +564,7 @@ configuration. They include:
 ## The GUI (Aircraft Designer)
 
 ```powershell
-python aircraft_gui.py [config.json]
+python src/aircraft_gui.py [config.json]
 ```
 
 ### Layout
@@ -579,7 +640,8 @@ with a caption saying so.
 - **Build aircraft in SolidWorks / CATIA V5.** Runs `aircraft_sw.py --cad …`
   with the current values (written to `%TEMP%\aircraft_designer_config.json`)
   and streams the log into the page.
-- **Export preview image…** Saves a PNG three-view drawing.
+- **Export preview image…** Saves a PNG three-view drawing. The save dialogs
+  for the image and the report start in `output/`.
 - **Export report…** Saves a text report: parameters with ranges, derived
   values, constraint results and any issues.
 
@@ -646,17 +708,17 @@ A sweep is limited to 5000 designs. Checking one design takes about 5 ms.
 
 ```powershell
 # use the sweep stored in the configuration file
-python aircraft_sweep.py run --out designs
+python src/aircraft_sweep.py run --out designs
 
 # or define it on the command line (replaces the stored sweep)
-python aircraft_sweep.py run --vary wing.span_mm=3000:4200:5 --vary wing.aspect_ratio=8:12:3 --out designs
-python aircraft_sweep.py run --vary tail.configuration=conventional,t_tail,v_tail --mode linked
-python aircraft_sweep.py run --vary wing.span_mm=3000:4200:2 --vary fuselage.length_mm=2000:2800:2 --mode random --samples 30 --seed 7 --out designs --previews
+python src/aircraft_sweep.py run --vary wing.span_mm=3000:4200:5 --vary wing.aspect_ratio=8:12:3 --out designs
+python src/aircraft_sweep.py run --vary tail.configuration=conventional,t_tail,v_tail --mode linked
+python src/aircraft_sweep.py run --vary wing.span_mm=3000:4200:2 --vary fuselage.length_mm=2000:2800:2 --mode random --samples 30 --seed 7 --out designs --previews
 
 # build every design_*.json in a folder (one .SLDPRT each)
-python aircraft_sweep.py build designs
-python aircraft_sweep.py build designs --keep-open
-python aircraft_sweep.py build designs --cad catia     # one .CATPart each
+python src/aircraft_sweep.py build designs
+python src/aircraft_sweep.py build designs --keep-open
+python src/aircraft_sweep.py build designs --cad catia   # one .CATPart each
 ```
 
 `--vary` takes `SECTION.NAME=MIN:MAX:N` for numbers and `SECTION.NAME=A,B,C`
@@ -670,11 +732,11 @@ for choices or NACA codes.
 
 | Option | Meaning |
 |---|---|
-| `--config FILE` | Configuration file (default `aircraft_config.json`) |
+| `--config FILE` | Configuration file (default `configs/aircraft_config.json`) |
 | `--set SECTION.NAME=VALUE` | Override a value; repeatable; still checked against its limits |
 | `--cad solidworks\|catia` | CAD system to build in (default `solidworks`) |
 | `--check`, `--dry-run` | Validate and print the report; do not start any CAD system |
-| `--plot` | Write `aircraft_preview.png` (three views) |
+| `--plot` | Write `output/aircraft_preview.png` (three views) |
 | `--save PATH` | Save the part to this path: `.SLDPRT` for SolidWorks, `.CATPart` for CATIA (added if missing) |
 | `--new-part` | Always create a new part instead of rebuilding the active one (CATIA: instead of using an empty active part) |
 
@@ -732,7 +794,7 @@ any design could not be built or saved.
 
 ## The CATIA model
 
-Built by [`catia_builder.py`](catia_builder.py) from exactly the same section
+Built by [`catia_builder.py`](src/catia_builder.py) from exactly the same section
 coordinates as the SolidWorks model, in the same coordinate system (X aft from
 the nose tip, Y up, Z spanwise, mm). The steps map one to one:
 
@@ -785,25 +847,27 @@ Each component script still works independently with its own parameters and
 JSON overrides. Add `--cad catia` to build in CATIA V5 instead of SolidWorks:
 
 ```powershell
-python wing_solidworks.py --dry-run --plot             # wing geometry only + preview
-python wing_solidworks.py --airfoil sd7062.dat --save C:\work\wing.SLDPRT
-python wing_solidworks.py --export sections            # section XYZ files
+python src/wing_solidworks.py --dry-run --plot         # wing geometry only + preview
+python src/wing_solidworks.py --airfoil sd7062.dat --save C:\work\wing.SLDPRT
+python src/wing_solidworks.py --export sections        # section XYZ files
 
-python fuselage_sw.py -L 4000 -W 450 -H 520            # quick size change
-python fuselage_sw.py --config fuselage.json --dry-run --plot
+python src/fuselage_sw.py -L 4000 -W 450 -H 520        # quick size change
+python src/fuselage_sw.py --config fuselage.json --dry-run --plot
 
-python tail_sw.py --list                               # the seven layouts
-python tail_sw.py -c v_tail --tail-arm 1500 --dry-run --plot
-python tail_sw.py --wing-config wing.json --save C:\work\tail.SLDPRT
+python src/tail_sw.py --list                           # the seven layouts
+python src/tail_sw.py -c v_tail --tail-arm 1500 --dry-run --plot
+python src/tail_sw.py --wing-config wing.json --save C:\work\tail.SLDPRT
 
-python wing_solidworks.py --cad catia --save C:\work\wing.CATPart
-python fuselage_sw.py --cad catia --new-part           # fuselage in a new CATPart ...
-python tail_sw.py -c t_tail --cad catia                # ... then the tail into it
+python src/wing_solidworks.py --cad catia --save C:\work\wing.CATPart
+python src/fuselage_sw.py --cad catia --new-part       # fuselage in a new CATPart ...
+python src/tail_sw.py -c t_tail --cad catia            # ... then the tail into it
 ```
 
 Their `--config` files contain any subset of the dataclass fields
 (`WingParams`, `FuselageParams`, `TailParams`). When run on their own, the
 scripts use the defaults built into each dataclass, not `aircraft_config.json`.
+`--plot` writes `output/wing_preview.png`, `output/fuselage_preview.png` or
+`output/tail_preview.png`.
 
 ---
 
@@ -811,7 +875,7 @@ scripts use the defaults built into each dataclass, not `aircraft_config.json`.
 
 **Add a constraint.** Append an entry to `constraints` in the configuration.
 Use any parameter or derived value, then check the new rule with
-`python aircraft_sw.py --check`. No code changes are needed: the GUI shows the
+`python src/aircraft_sw.py --check`. No code changes are needed: the GUI shows the
 new rule, with its formula rendered, on the Constraints page.
 
 **Change a limit.** Edit `min` / `max` of the parameter in the configuration.
@@ -837,10 +901,10 @@ The GUI sliders, number filters and sweep limits all follow automatically.
 | Problem | Solution |
 |---|---|
 | *"No default part template set"* | In SolidWorks: *Tools › Options › System Options › Default Templates*, choose a part template. |
-| Cannot connect to SolidWorks | Run `python connect.py`. Start SolidWorks and the terminal as the same Windows user with the same administrator rights. |
+| Cannot connect to SolidWorks | Run `python tools/connect.py`. Start SolidWorks and the terminal as the same Windows user with the same administrator rights. |
 | Cannot connect to CATIA | Start CATIA V5 first, as the same Windows user and with the same administrator rights as the terminal / GUI. If it still fails, register CATIA for automation once: `cnext /regserver` from an administrator prompt in CATIA's `win_b64\code\bin` folder. |
 | CATIA saved `uav_2.CATPart` instead of `uav.CATPart` | A part named `uav.CATPart` was still open in CATIA (usually the previous build). Close that window first if you want to overwrite the file. |
-| *"Configuration rejected – nothing was built"* | The listed parameters or rules are out of range. `python aircraft_sw.py --check` shows every value and constraint. |
+| *"Configuration rejected – nothing was built"* | The listed parameters or rules are out of range. `python src/aircraft_sw.py --check` shows every value and constraint. |
 | *"tail arm is … mm: the tail does not fit behind the wing"* | The fuselage is too short for this wing position and tail size (for example a much larger span with the default fuselage: the wing chord grows with the span). Make the fuselage longer, move the wing forward (`integration.wing_x_frac`) or reduce the tail size. |
 | *"tail root does not fit inside the tail cone"* | Increase `fuselage.tail_end_height_mm`, reduce `integration.tail_overhang_frac`, or use a thinner tail section. |
 | Build button disabled in the GUI | At least one issue is open. See the Checks tab or the status card. |

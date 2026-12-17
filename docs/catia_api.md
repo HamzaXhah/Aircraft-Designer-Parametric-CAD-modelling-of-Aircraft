@@ -3,7 +3,7 @@
 These are all the CATIA V5 automation calls (through pywin32 COM) that the
 program makes to build the aircraft. They are listed in the order they run
 during a complete aircraft build: `CatiaAircraftBuilder.build()` in
-[`catia_builder.py`](catia_builder.py). The GUI, the design sweep and
+[`catia_builder.py`](../src/catia_builder.py). The GUI, the design sweep and
 `aircraft_sw.py --cad catia` all go through this path. The standalone
 component scripts (`--cad catia`) use the same calls through
 `build_component()`; the differences are listed at the end.
@@ -279,6 +279,6 @@ hide (10), end the build (11), view (12), report (13) and save (14).
 
 | Script | Part used | Parameter set |
 |---|---|---|
-| [`wing_solidworks.py`](wing_solidworks.py) | the active part only if it is empty, otherwise a new part | `Wing_Parameters` |
-| [`fuselage_sw.py`](fuselage_sw.py) | the active part if it is empty or holds only this program's geometry, otherwise a new part (`--new-part` always opens a new one) | `Fus_Parameters` |
-| [`tail_sw.py`](tail_sw.py) | as for the fuselage, so a tail can be added to a fuselage part | `Tail_Parameters` |
+| [`wing_solidworks.py`](../src/wing_solidworks.py) | the active part only if it is empty, otherwise a new part | `Wing_Parameters` |
+| [`fuselage_sw.py`](../src/fuselage_sw.py) | the active part if it is empty or holds only this program's geometry, otherwise a new part (`--new-part` always opens a new one) | `Fus_Parameters` |
+| [`tail_sw.py`](../src/tail_sw.py) | as for the fuselage, so a tail can be added to a fuselage part | `Tail_Parameters` |

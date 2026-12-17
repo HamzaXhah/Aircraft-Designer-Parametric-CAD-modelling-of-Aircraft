@@ -3,9 +3,9 @@
 These are all the SolidWorks API calls (through pywin32 COM) that the program
 makes to build the aircraft. They are listed in the order they run during a
 complete aircraft build: `SolidWorksAircraftBuilder.build()` in
-[`aircraft_sw.py`](aircraft_sw.py), which uses the wing, fuselage and tail
-builders in [`wing_solidworks.py`](wing_solidworks.py),
-[`fuselage_sw.py`](fuselage_sw.py) and [`tail_sw.py`](tail_sw.py). The GUI,
+[`aircraft_sw.py`](../src/aircraft_sw.py), which uses the wing, fuselage and tail
+builders in [`wing_solidworks.py`](../src/wing_solidworks.py),
+[`fuselage_sw.py`](../src/fuselage_sw.py) and [`tail_sw.py`](../src/tail_sw.py). The GUI,
 the design sweep and `aircraft_sw.py --cad solidworks` all go through this
 path. The differences in the standalone component scripts are listed at the end.
 
@@ -282,6 +282,6 @@ The component scripts use the same calls for their geometry (sections 5, 6 or
 
 | Script | Difference |
 |---|---|
-| [`wing_solidworks.py`](wing_solidworks.py) | Connects with `Dispatch` only. It always creates a new part (`GetUserPreferenceStringValue` + `NewDocument`) and never reuses the active one. It writes wing equations with `IEquationMgr.Add2(-1, equation, True)` (solved straight away; some are formulas such as `"Croot" = 2 * "Span" / ...`) before the sketches, and saves with `SaveAs3` once, without retrying. It does not hide planes or report mass properties. |
-| [`fuselage_sw.py`](fuselage_sw.py) | Uses the active part when it is a part (`ActiveDoc` + `GetType`), otherwise a new one. It deletes the previous fuselage by feature name (`Select2` + `DeleteSelection2`). It writes `Fus_*` variables first with `GetEquationMgr` / `Delete` / `Add2` / `EvaluateAll`, hides the `Fus_Station_` planes with `BlankRefGeom`, and reports `CreateMassProperty`. |
-| [`tail_sw.py`](tail_sw.py) | Same pattern as the fuselage script, with the `Tail_` prefix and `Tail_*` variables. It also reports the body count with `GetBodies2`. |
+| [`wing_solidworks.py`](../src/wing_solidworks.py) | Connects with `Dispatch` only. It always creates a new part (`GetUserPreferenceStringValue` + `NewDocument`) and never reuses the active one. It writes wing equations with `IEquationMgr.Add2(-1, equation, True)` (solved straight away; some are formulas such as `"Croot" = 2 * "Span" / ...`) before the sketches, and saves with `SaveAs3` once, without retrying. It does not hide planes or report mass properties. |
+| [`fuselage_sw.py`](../src/fuselage_sw.py) | Uses the active part when it is a part (`ActiveDoc` + `GetType`), otherwise a new one. It deletes the previous fuselage by feature name (`Select2` + `DeleteSelection2`). It writes `Fus_*` variables first with `GetEquationMgr` / `Delete` / `Add2` / `EvaluateAll`, hides the `Fus_Station_` planes with `BlankRefGeom`, and reports `CreateMassProperty`. |
+| [`tail_sw.py`](../src/tail_sw.py) | Same pattern as the fuselage script, with the `Tail_` prefix and `Tail_*` variables. It also reports the body count with `GetBodies2`. |

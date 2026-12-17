@@ -61,13 +61,13 @@ Coordinate system (consistent with wing_solidworks.py / fuselage_sw.py)
 
 Usage
 -----
-    python tail_sw.py                                  # conventional, builds in SolidWorks
-    python tail_sw.py -c v_tail
-    python tail_sw.py -c t_tail --config tail.json
-    python tail_sw.py -c y_tail --wing-config wing.json --dry-run --plot
-    python tail_sw.py --list                           # show the configurations
-    python tail_sw.py -c h_tail --cad catia            # build in CATIA V5 instead
-    python tail_sw.py --new-part --save C:\\work\\tail.SLDPRT
+    python src/tail_sw.py                                  # conventional, builds in SolidWorks
+    python src/tail_sw.py -c v_tail
+    python src/tail_sw.py -c t_tail --config tail.json
+    python src/tail_sw.py -c y_tail --wing-config wing.json --dry-run --plot
+    python src/tail_sw.py --list                           # show the configurations
+    python src/tail_sw.py -c h_tail --cad catia            # build in CATIA V5 instead
+    python src/tail_sw.py --new-part --save C:\\work\\tail.SLDPRT
 
 Example tail.json (any subset of TailParams fields):
     {"configuration": "t_tail", "tail_arm_mm": 1600, "vh": 0.6, "vv": 0.05,
@@ -87,6 +87,7 @@ from dataclasses import asdict, dataclass, fields, replace
 
 import numpy as np
 
+from paths import output_path
 from wing_solidworks import (Airfoil, WingParams, check_resample_points, derive_planform,
                              load_airfoil, naca4, resample)
 
@@ -855,7 +856,7 @@ def main(argv=None):
     ap.add_argument("--new-part", action="store_true",
                     help="always create a new part instead of using the active one")
     ap.add_argument("--dry-run", action="store_true", help="geometry only, no CAD")
-    ap.add_argument("--plot", action="store_true", help="save tail_preview.png")
+    ap.add_argument("--plot", action="store_true", help="save output/tail_preview.png")
     ap.add_argument("--list", action="store_true", help="list the configurations and exit")
     args = ap.parse_args(argv)
 
@@ -875,7 +876,7 @@ def main(argv=None):
     print_summary(p, lay, af, notes)
 
     if args.plot:
-        plot_tail(lay, sections, "tail_preview.png")
+        plot_tail(lay, sections, output_path("tail_preview.png"))
     if args.dry_run:
         return 0
     if sys.platform != "win32":

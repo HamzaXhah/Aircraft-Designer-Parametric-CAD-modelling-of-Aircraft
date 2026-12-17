@@ -7,3 +7,14 @@ venv/
 # logs and SolidWorks temporary / lock files
 *.log
 ~$*
+
+# generated previews, exported images and reports (--plot, GUI export)
+/output/
+
+# PyInstaller build (packaging/build_exe.bat)
+/build/
+/dist/
+.venv-build/
+
+# Local portfolio documentation (not tracked)
+/docs/full_aircraft_parametric_modelling.md

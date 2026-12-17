@@ -44,12 +44,12 @@ Requirements
 
 Usage
 -----
-    python wing_solidworks.py                          # defaults, builds in SolidWorks
-    python wing_solidworks.py --airfoil sd7062.dat     # your airfoil file
-    python wing_solidworks.py --config wing.json       # parameters from JSON
-    python wing_solidworks.py --dry-run --plot         # geometry check only, no SolidWorks
-    python wing_solidworks.py --cad catia              # build in CATIA V5 instead
-    python wing_solidworks.py --save C:\\work\\wing.SLDPRT
+    python src/wing_solidworks.py                          # defaults, builds in SolidWorks
+    python src/wing_solidworks.py --airfoil sd7062.dat     # your airfoil file
+    python src/wing_solidworks.py --config wing.json       # parameters from JSON
+    python src/wing_solidworks.py --dry-run --plot         # geometry check only, no SolidWorks
+    python src/wing_solidworks.py --cad catia              # build in CATIA V5 instead
+    python src/wing_solidworks.py --save C:\\work\\wing.SLDPRT
 
 Example wing.json (any subset of WingParams fields):
     {"aspect_ratio": 10, "taper_ratio": 0.45, "span_mm": 3000,
@@ -67,6 +67,8 @@ import sys
 from dataclasses import dataclass, asdict, fields
 
 import numpy as np
+
+from paths import output_path
 
 
 # =============================================================================
@@ -623,7 +625,7 @@ def main(argv=None):
     ap.add_argument("--airfoil", help="airfoil .dat file (Selig or Lednicer)")
     ap.add_argument("--save", help="save the part to this .SLDPRT / .CATPart path")
     ap.add_argument("--dry-run", action="store_true", help="geometry only, no CAD")
-    ap.add_argument("--plot", action="store_true", help="save a 3-D preview PNG")
+    ap.add_argument("--plot", action="store_true", help="save output/wing_preview.png")
     ap.add_argument("--export", metavar="DIR", help="write section XYZ files to DIR")
     args = ap.parse_args(argv)
 
@@ -639,7 +641,7 @@ def main(argv=None):
     if args.export:
         export_sections(sections, args.export)
     if args.plot:
-        plot_sections(sections, pf, p.mirror, "wing_preview.png")
+        plot_sections(sections, pf, p.mirror, output_path("wing_preview.png"))
     if args.dry_run:
         return 0
 

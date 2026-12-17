@@ -24,7 +24,7 @@ aircraft_config.json in one window:
     against the parameter limits and all cross-component rules, and only
     valid designs are exported / built in the chosen CAD software.
 
-Run:   python aircraft_gui.py [config.json]
+Run:   python src/aircraft_gui.py [config.json]
 Needs: customtkinter, matplotlib, numpy (+ pywin32 and SolidWorks or CATIA V5 to build)
 """
 
@@ -107,7 +107,7 @@ def _tune_customtkinter():
 
 _tune_customtkinter()
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = A.APP_DIR                   # program folder (next to the exe when packaged)
 APP_NAME = "Aircraft Designer"
 SETTINGS_FILE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
                              "AircraftDesigner", "settings.json")
@@ -2531,8 +2531,7 @@ class AircraftDesigner(ctk.CTk):
             return
         if not self._write_designs(folder):
             return
-        cmd = [sys.executable, "-u", os.path.join(HERE, "aircraft_sweep.py"), "build", folder,
-               "--cad", cad]
+        cmd = A.script_command("aircraft_sweep", "build", folder, "--cad", cad)
         self.sw_view.set("Build log")
         self._sweep_view("Build log")
         self._start_process(cmd, self.sw_log, self.sw_progress, "sweep",
@@ -3237,6 +3236,7 @@ class AircraftDesigner(ctk.CTk):
         if self.last is None:
             return
         path = filedialog.asksaveasfilename(title="Export preview", defaultextension=".png",
+                                            initialdir=A.output_path(),
                                             initialfile="aircraft_preview.png",
                                             filetypes=[("PNG image", "*.png")])
         if path:
@@ -3248,6 +3248,7 @@ class AircraftDesigner(ctk.CTk):
         if self.last is None:
             return
         path = filedialog.asksaveasfilename(title="Export report", defaultextension=".txt",
+                                            initialdir=A.output_path(),
                                             initialfile="aircraft_report.txt",
                                             filetypes=[("Text", "*.txt")])
         if path:
@@ -3273,8 +3274,7 @@ class AircraftDesigner(ctk.CTk):
         tmp = os.path.join(tempfile.gettempdir(), "aircraft_designer_config.json")
         with open(tmp, "w") as fh:
             fh.write(dump_config(self.raw))
-        cmd = [sys.executable, "-u", os.path.join(HERE, "aircraft_sw.py"), "--config", tmp,
-               "--cad", self.cad]
+        cmd = A.script_command("aircraft_sw", "--config", tmp, "--cad", self.cad)
         if self.new_part_var.get():
             cmd.append("--new-part")
         if self.save_part_var.get().strip():
@@ -3354,7 +3354,27 @@ class AircraftDesigner(ctk.CTk):
         self.flash_job = self.after(7000, lambda: self.statusbar.configure(text=""))
 
 
+SCRIPTS = {"aircraft_sw": "aircraft_sw", "aircraft_sweep": "aircraft_sweep"}
+
+
+def run_script(name: str, argv: list[str]) -> int:
+    """`AircraftDesigner.exe --run <script> ...`: run a build script in the
+    packaged app (see aircraft_sw.script_command) instead of the GUI."""
+    import importlib
+    if name not in SCRIPTS:
+        print(f"Unknown script '{name}'. Choose from: {', '.join(SCRIPTS)}")
+        return 2
+    for stream in (sys.stdout, sys.stderr):        # stream the log to the GUI live
+        if stream is not None:
+            with contextlib.suppress(Exception):
+                stream.reconfigure(line_buffering=True)
+    result = importlib.import_module(SCRIPTS[name]).main(argv)
+    return result if isinstance(result, int) else 0
+
+
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--run":
+        sys.exit(run_script(sys.argv[2], sys.argv[3:]))
     path = sys.argv[1] if len(sys.argv) > 1 else A.DEFAULT_CONFIG
     ctk.set_appearance_mode("system")
     app = AircraftDesigner(path)

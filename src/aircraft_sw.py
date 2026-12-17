@@ -33,14 +33,14 @@ catia_builder.py and uses exactly the same geometry.
 
 Usage
 -----
-    python aircraft_sw.py                               # build from aircraft_config.json
-    python aircraft_sw.py --cad catia                   # build in CATIA V5 instead
-    python aircraft_sw.py --check                       # validate + report only
-    python aircraft_sw.py --dry-run --plot              # report + aircraft_preview.png
-    python aircraft_sw.py --set wing.span_mm=3400 --set tail.configuration=v_tail
-    python aircraft_sw.py --config my_uav.json --save C:\\work\\uav.SLDPRT
-    python aircraft_sw.py --cad catia --save C:\\work\\uav.CATPart
-    python aircraft_sw.py --new-part                    # never reuse the active part
+    python src/aircraft_sw.py                               # build from configs/aircraft_config.json
+    python src/aircraft_sw.py --cad catia                   # build in CATIA V5 instead
+    python src/aircraft_sw.py --check                       # validate + report only
+    python src/aircraft_sw.py --dry-run --plot              # report + output/aircraft_preview.png
+    python src/aircraft_sw.py --set wing.span_mm=3400 --set tail.configuration=v_tail
+    python src/aircraft_sw.py --config my_uav.json --save C:\\work\\uav.SLDPRT
+    python src/aircraft_sw.py --cad catia --save C:\\work\\uav.CATPart
+    python src/aircraft_sw.py --new-part                    # never reuse the active part
 
 Requires: Windows, SolidWorks or CATIA V5, pywin32, numpy
           (matplotlib optional for --plot)
@@ -66,9 +66,18 @@ import numpy as np
 import fuselage_sw as F
 import tail_sw as T
 import wing_solidworks as W
+# Project folders (src/, configs/, output/ - or the exe's folder when packaged
+# with PyInstaller, see packaging/build_exe.bat); re-exported for the GUI.
+from paths import APP_DIR, DEFAULT_CONFIG, FROZEN, SRC_DIR, output_path
 
-DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "aircraft_config.json")
+
+def script_command(script: str, *args: str) -> list[str]:
+    """Command line that runs one of the project's scripts ("aircraft_sw",
+    "aircraft_sweep") in a child process - the GUI builds this way. A packaged
+    app has no Python and no .py files: it runs its own exe with --run."""
+    if FROZEN:
+        return [sys.executable, "--run", script, *args]
+    return [sys.executable, "-u", os.path.join(SRC_DIR, f"{script}.py"), *args]
 
 
 # =============================================================================
@@ -943,7 +952,7 @@ def main(argv=None):
                     help="override a parameter value (still checked against min/max)")
     ap.add_argument("--check", "--dry-run", dest="dry_run", action="store_true",
                     help="validate and report only, no CAD")
-    ap.add_argument("--plot", action="store_true", help="save aircraft_preview.png")
+    ap.add_argument("--plot", action="store_true", help="save output/aircraft_preview.png")
     ap.add_argument("--save", help="save the part to this path (.SLDPRT for SolidWorks, "
                                    ".CATPart for CATIA)")
     ap.add_argument("--new-part", action="store_true",
@@ -965,7 +974,7 @@ def main(argv=None):
     print_report(cfg, ac, results)
     errors = hard_checks(ac) + [msg for _, _, ok, msg in results if not ok]
     if args.plot:
-        plot_aircraft(ac, "aircraft_preview.png")
+        plot_aircraft(ac, output_path("aircraft_preview.png"))
     if errors:
         print("Configuration rejected - nothing was built:")
         for e in errors:
