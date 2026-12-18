@@ -68,6 +68,7 @@ Usage
     python src/tail_sw.py --list                           # show the configurations
     python src/tail_sw.py -c h_tail --cad catia            # build in CATIA V5 instead
     python src/tail_sw.py --new-part --save C:\\work\\tail.SLDPRT
+    python src/tail_sw.py --step C:\\work\\tail.stp            # also write a STEP file
 
 Example tail.json (any subset of TailParams fields):
     {"configuration": "t_tail", "tail_arm_mm": 1600, "vh": 0.6, "vv": 0.05,
@@ -87,7 +88,7 @@ from dataclasses import asdict, dataclass, fields, replace
 
 import numpy as np
 
-from paths import output_path
+from paths import output_path, step_path
 from wing_solidworks import (Airfoil, WingParams, check_resample_points, derive_planform,
                              load_airfoil, naca4, resample)
 
@@ -668,7 +669,8 @@ class SolidWorksTailBuilder:
         feat.Name = feat_name
         return feat
 
-    def build(self, p: TailParams, lay: TailLayout, sections, save_path: str | None = None):
+    def build(self, p: TailParams, lay: TailLayout, sections, save_path: str | None = None,
+              step_path: str | None = None) -> bool:
         self.open_part()
         self.delete_existing()
         self.app.CommandInProgress = True              # speeds up API calls
@@ -688,10 +690,15 @@ class SolidWorksTailBuilder:
         self.model.ShowNamedView2("*Isometric", 7)
         self._call(self.model, "ViewZoomtofit2")
         self._report()
+        ok = True
         if save_path:
             err = self.model.SaveAs3(os.path.abspath(save_path), 0, SW_SAVEAS_SILENT)
             print(f"  saved to {save_path}" if err == 0 else f"  [warn] save error {err}")
+        if step_path:
+            from wing_solidworks import export_step
+            ok = export_step(self.model, step_path)
         print("Done.")
+        return ok
 
     def _hide_construction(self):
         try:
@@ -853,6 +860,9 @@ def main(argv=None):
     ap.add_argument("--tail-arm", type=float, help="tail arm l_t [mm]")
     ap.add_argument("--airfoil", help="airfoil .dat file (Selig or Lednicer)")
     ap.add_argument("--save", help="save the part to this .SLDPRT / .CATPart path")
+    ap.add_argument("--step", nargs="?", const="", metavar="PATH",
+                    help="also export a STEP file: to PATH, or next to --save (same name), "
+                         "or to output/tail.step")
     ap.add_argument("--new-part", action="store_true",
                     help="always create a new part instead of using the active one")
     ap.add_argument("--dry-run", action="store_true", help="geometry only, no CAD")
@@ -882,14 +892,15 @@ def main(argv=None):
     if sys.platform != "win32":
         print("CAD automation needs Windows; use --dry-run elsewhere.")
         return 1
+    step = step_path(args.step, args.save, "tail")
     if args.cad == "catia":
         import catia_builder as C
         saved = C.build_component(
             "tail", lambda cp: C.build_tail(cp, sections), p, args.save,
-            reuse="never" if args.new_part else "project")
+            reuse="never" if args.new_part else "project", step_path=step)
         return 0 if saved else 1
-    SolidWorksTailBuilder(new_part=args.new_part).build(p, lay, sections, args.save)
-    return 0
+    ok = SolidWorksTailBuilder(new_part=args.new_part).build(p, lay, sections, args.save, step)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

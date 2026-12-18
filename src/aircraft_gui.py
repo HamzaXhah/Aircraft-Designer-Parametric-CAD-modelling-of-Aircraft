@@ -128,13 +128,30 @@ CAD_NOTES = {
 
 
 def load_settings() -> dict:
-    """Per-user GUI preferences (the chosen CAD software); {} if none yet."""
+    """Per-user GUI preferences (CAD software, STEP export, appearance); {} if
+    none yet."""
     try:
         with open(SETTINGS_FILE) as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+APPEARANCES = ("Light", "Dark")
+
+
+def initial_appearance() -> str:
+    """The Light / Dark mode chosen last time; on the first start the mode
+    Windows uses at that moment. It does not follow later Windows changes."""
+    mode = load_settings().get("appearance")
+    if mode in APPEARANCES:
+        return mode.lower()
+    try:
+        import darkdetect                 # installed with customtkinter
+        return "dark" if darkdetect.isDark() else "light"
+    except Exception:
+        return "light"
 
 
 def save_settings(**values):
@@ -1348,6 +1365,8 @@ class AircraftDesigner(ctk.CTk):
         self.cad = cad if cad in A.CAD_SYSTEMS else A.DEFAULT_CAD
         self.cad_label_var = tk.StringVar(value=A.cad_label(self.cad))
         self.run_cad = self.cad           # CAD software of the running / last build
+        self.step_var = tk.BooleanVar(value=bool(load_settings().get("step", False)))
+        self.step_var.trace_add("write", lambda *_: save_settings(step=self.step_var.get()))
         self.sweep_designs, self.sweep_base, self.sweep_used = [], None, []
         self.sweep_base_key, self.sweep_thread, self.sweep_q = None, None, queue.Queue()
         self.sweep_stop = threading.Event()
@@ -1460,9 +1479,9 @@ class AircraftDesigner(ctk.CTk):
 
         ctk.CTkLabel(sb, text="Appearance", font=self.f_small, text_color=MUTED).grid(
             row=32, column=0, padx=18, pady=(14, 0), sticky="w")
-        self.mode_menu = ctk.CTkSegmentedButton(sb, values=["Light", "Dark", "System"],
+        self.mode_menu = ctk.CTkSegmentedButton(sb, values=list(APPEARANCES),
                                                 command=self.set_mode)
-        self.mode_menu.set("System")
+        self.mode_menu.set(ctk.get_appearance_mode())
         self.mode_menu.grid(row=33, column=0, padx=14, pady=(2, 6), sticky="ew")
         ctk.CTkLabel(sb, text="UI scale", font=self.f_small, text_color=MUTED).grid(
             row=34, column=0, padx=18, sticky="w")
@@ -2039,6 +2058,8 @@ class AircraftDesigner(ctk.CTk):
         self.sw_png = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(btns, text="Preview images", variable=self.sw_png, font=self.f_small,
                         checkbox_width=18, checkbox_height=18).pack(side="left", padx=10)
+        ctk.CTkCheckBox(btns, text="STEP files", variable=self.step_var, font=self.f_small,
+                        checkbox_width=18, checkbox_height=18).pack(side="left", padx=(0, 10))
         self.sw_stale = ctk.CTkLabel(c3, text="", font=self.f_small, text_color=WARN,
                                      anchor="w", justify="left", wraplength=640)
         self.refresh_sweep_page()
@@ -2523,15 +2544,19 @@ class AircraftDesigner(ctk.CTk):
         folder = self._pick_folder(f"Folder for the design files and {label} parts")
         if not folder:
             return
+        step = self.step_var.get()
+        saved_as = f"design_###{A.cad_extension(cad)}" + (" and design_###.step" if step else "")
         if not messagebox.askyesno(
                 APP_NAME, f"Build {len(valid)} aircraft in {label}?\n\nEach design is built "
-                          f"in a new part, saved as design_###{A.cad_extension(cad)} in\n"
+                          f"in a new part, saved as {saved_as} in\n"
                           f"{folder}\nand closed again. Only designs that pass every rule "
                           "are built."):
             return
         if not self._write_designs(folder):
             return
         cmd = A.script_command("aircraft_sweep", "build", folder, "--cad", cad)
+        if step:
+            cmd.append("--step")
         self.sw_view.set("Build log")
         self._sweep_view("Build log")
         self._start_process(cmd, self.sw_log, self.sw_progress, "sweep",
@@ -2562,8 +2587,12 @@ class AircraftDesigner(ctk.CTk):
         self.save_part_entry.grid(row=4, column=1, sticky="ew", padx=8, pady=6)
         ctk.CTkButton(c1, text="Browse…", width=80, command=self._browse_part).grid(
             row=4, column=2, padx=(0, 16))
+        ctk.CTkSwitch(c1, text="Also export a STEP file (.step) - next to the saved part, "
+                               "or output/aircraft.step if the part is not saved",
+                      variable=self.step_var, font=self.f_body).grid(
+            row=5, column=0, columnspan=3, sticky="w", padx=16, pady=6)
         btns = ctk.CTkFrame(c1, fg_color="transparent")
-        btns.grid(row=5, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 14))
+        btns.grid(row=6, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 14))
         self.build_btn = ctk.CTkButton(btns, text=f"Build aircraft in {A.cad_label(self.cad)}",
                                        height=40, font=self.f_label, command=self.build)
         self.build_btn.pack(side="left", padx=4)
@@ -3163,9 +3192,10 @@ class AircraftDesigner(ctk.CTk):
 
     def set_mode(self, mode):
         ctk.set_appearance_mode(mode.lower())
+        save_settings(appearance=mode)
 
     def _on_appearance(self, _mode):
-        """Also runs when Windows switches theme while in 'System' mode."""
+        """Restyle what CTk does not: the design table and the preview."""
         self._style_tree()
         self.after(60, self._draw_current_preview)
 
@@ -3279,6 +3309,8 @@ class AircraftDesigner(ctk.CTk):
             cmd.append("--new-part")
         if self.save_part_var.get().strip():
             cmd += ["--save", self.save_part_var.get().strip()]
+        if self.step_var.get():
+            cmd.append("--step")
         self._start_process(cmd, self.log, self.progress, "single",
                             f"Building in {A.cad_label(self.cad)}…")
 
@@ -3376,7 +3408,7 @@ def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--run":
         sys.exit(run_script(sys.argv[2], sys.argv[3:]))
     path = sys.argv[1] if len(sys.argv) > 1 else A.DEFAULT_CONFIG
-    ctk.set_appearance_mode("system")
+    ctk.set_appearance_mode(initial_appearance())
     app = AircraftDesigner(path)
     app.mainloop()
 

@@ -40,6 +40,7 @@ Usage
     python src/aircraft_sw.py --set wing.span_mm=3400 --set tail.configuration=v_tail
     python src/aircraft_sw.py --config my_uav.json --save C:\\work\\uav.SLDPRT
     python src/aircraft_sw.py --cad catia --save C:\\work\\uav.CATPart
+    python src/aircraft_sw.py --save C:\\work\\uav.SLDPRT --step  # + C:\\work\\uav.step
     python src/aircraft_sw.py --new-part                    # never reuse the active part
 
 Requires: Windows, SolidWorks or CATIA V5, pywin32, numpy
@@ -68,7 +69,7 @@ import tail_sw as T
 import wing_solidworks as W
 # Project folders (src/, configs/, output/ - or the exe's folder when packaged
 # with PyInstaller, see packaging/build_exe.bat); re-exported for the GUI.
-from paths import APP_DIR, DEFAULT_CONFIG, FROZEN, SRC_DIR, output_path
+from paths import APP_DIR, DEFAULT_CONFIG, FROZEN, SRC_DIR, output_path, step_path
 
 
 def script_command(script: str, *args: str) -> list[str]:
@@ -666,7 +667,8 @@ def cad_installed(cad: str) -> bool:
 
 def make_builder(cad: str = DEFAULT_CAD, new_part: bool = False):
     """Builder for the chosen CAD system. Both have the same interface:
-    build(cfg, ac, save_path) -> saved, save_as(path), close(), .model"""
+    build(cfg, ac, save_path, step_path) -> saved, save_as(path),
+    export_step(path), close(), .model"""
     if cad not in CAD_SYSTEMS:
         raise ValueError(f"Unknown CAD system '{cad}'. Choose from: {', '.join(CAD_SYSTEMS)}")
     if cad == "catia":
@@ -801,7 +803,8 @@ class SolidWorksAircraftBuilder:
         except Exception as exc:
             print(f"  [warn] could not hide construction planes: {exc}")
 
-    def build(self, cfg: Config, ac: Aircraft, save_path: str | None = None):
+    def build(self, cfg: Config, ac: Aircraft, save_path: str | None = None,
+              step_path: str | None = None) -> bool:
         self.open_part()
         self.delete_existing()
         self.app.CommandInProgress = True
@@ -835,6 +838,8 @@ class SolidWorksAircraftBuilder:
         saved = True
         if save_path:
             saved = self.save_as(save_path)
+        if step_path:
+            saved = self.export_step(step_path) and saved
         print("Done.")
         return saved
 
@@ -855,6 +860,9 @@ class SolidWorksAircraftBuilder:
             if os.path.exists(path) and os.path.getsize(path) == 0:
                 os.remove(path)
         return False
+
+    def export_step(self, path, tries=3) -> bool:
+        return W.export_step(self.model, path, tries)
 
     def close(self):
         """Close the part document that was just built."""
@@ -955,6 +963,9 @@ def main(argv=None):
     ap.add_argument("--plot", action="store_true", help="save output/aircraft_preview.png")
     ap.add_argument("--save", help="save the part to this path (.SLDPRT for SolidWorks, "
                                    ".CATPart for CATIA)")
+    ap.add_argument("--step", nargs="?", const="", metavar="PATH",
+                    help="also export a STEP file: to PATH, or next to --save (same name, "
+                         ".step), or to output/aircraft.step")
     ap.add_argument("--new-part", action="store_true",
                     help="always create a new part instead of rebuilding in the active one "
                          "(CATIA: instead of using an empty active part)")
@@ -987,7 +998,8 @@ def main(argv=None):
         print(f"{cad_label(args.cad)} automation needs Windows; use --check elsewhere.")
         return 1
     print(f"Building in {cad_label(args.cad)} ...")
-    saved = make_builder(args.cad, new_part=args.new_part).build(cfg, ac, args.save)
+    step = step_path(args.step, args.save, "aircraft")
+    saved = make_builder(args.cad, new_part=args.new_part).build(cfg, ac, args.save, step)
     return 0 if saved else 1
 
 

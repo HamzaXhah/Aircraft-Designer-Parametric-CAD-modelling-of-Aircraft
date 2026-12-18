@@ -191,6 +191,7 @@ python src/aircraft_sw.py --cad catia       # build in CATIA V5
 python src/aircraft_sw.py --set wing.span_mm=4000 --set tail.configuration=v_tail
 python src/aircraft_sw.py --save C:\work\uav.SLDPRT --new-part
 python src/aircraft_sw.py --cad catia --save C:\work\uav.CATPart
+python src/aircraft_sw.py --save C:\work\uav.SLDPRT --step   # + C:\work\uav.step
 ```
 
 **Design sweep:**
@@ -242,7 +243,7 @@ name, so they work from any folder; the default configuration and the
 | [`tools/connect.py`](tools/connect.py) | Small connection test for the SolidWorks COM interface |
 | [`packaging/build_exe.bat`](packaging/build_exe.bat) | Builds the stand-alone app with PyInstaller (`dist\AircraftDesigner\`, plus a zip) for PCs without Python |
 | [`packaging/AircraftDesigner.spec`](packaging/AircraftDesigner.spec) | PyInstaller build settings used by `build_exe.bat` |
-| `output/` | Preview images written by the `--plot` options; default folder for *Export image* / *Export report* in the GUI |
+| `output/` | Preview images written by the `--plot` options; STEP files from `--step` when the part is not saved elsewhere; default folder for *Export image* / *Export report* in the GUI |
 
 The three component modules provide the geometry. `aircraft_sw.py` combines
 them, and the GUI and the sweep both use `aircraft_sw.py`, so every entry
@@ -571,7 +572,7 @@ python src/aircraft_gui.py [config.json]
 
 | Area | Content |
 |---|---|
-| **Sidebar** | Pages: Wing, Fuselage, Tail, Placement, Constraints, Design sweep, Build & Export. Red badges count the problems on each page; the blue badge counts iterated parameters. File buttons: Open, Save, Save as, Reset all. Appearance (Light / Dark / System) and UI scale. |
+| **Sidebar** | Pages: Wing, Fuselage, Tail, Placement, Constraints, Design sweep, Build & Export. Red badges count the problems on each page; the blue badge counts iterated parameters. File buttons: Open, Save, Save as, Reset all. Appearance (Light / Dark, remembered for the next start; the first start follows Windows) and UI scale. |
 | **Parameter pages** | Parameters grouped into cards. Each row has: a status dot, the name and description (with the rendered formula where there is one), a slider, a number field, the unit, the min/max line, an **Iterate** button and a reset button (↺). A filter box searches by name or description. |
 | **Status card** (top right) | "✓ Ready to build" or "✗ N issues" with the first problem (hover for the full text), and the **Build** button. |
 | **Preview** tab | Live top, side and front views, with the tail arm dimensioned |
@@ -637,6 +638,10 @@ with a caption saying so.
   window opens instead). When it is on, every build opens a new part.
 - **Save part as.** An optional `.SLDPRT` (SolidWorks) or `.CATPart` (CATIA)
   path. Switching the CAD software changes the extension of a typed path.
+- **Also export a STEP file.** Writes a `.step` copy of the part as well: next
+  to the saved part with the same name, or `output/aircraft.step` when no save
+  path is given. The switch is shared with the *STEP files* box on the sweep
+  page and remembered for the next start.
 - **Build aircraft in SolidWorks / CATIA V5.** Runs `aircraft_sw.py --cad …`
   with the current values (written to `%TEMP%\aircraft_designer_config.json`)
   and streams the log into the page.
@@ -701,8 +706,9 @@ A sweep is limited to 5000 designs. Checking one design takes about 5 ms.
   - optionally, a preview PNG per design.
 - **Build valid designs in SolidWorks… / CATIA V5…** exports the designs, then
   builds each one in a new part of the chosen CAD software. Each part is saved
-  as `design_###.SLDPRT` or `design_###.CATPart` and closed. Every file is
-  checked again before it is built.
+  as `design_###.SLDPRT` or `design_###.CATPart` (with *STEP files* ticked,
+  also as `design_###.step`) and closed. Every file is checked again before it
+  is built.
 
 ### Sweep from the command line
 
@@ -719,6 +725,7 @@ python src/aircraft_sweep.py run --vary wing.span_mm=3000:4200:2 --vary fuselage
 python src/aircraft_sweep.py build designs
 python src/aircraft_sweep.py build designs --keep-open
 python src/aircraft_sweep.py build designs --cad catia   # one .CATPart each
+python src/aircraft_sweep.py build designs --step        # ... plus a .step each
 ```
 
 `--vary` takes `SECTION.NAME=MIN:MAX:N` for numbers and `SECTION.NAME=A,B,C`
@@ -738,11 +745,12 @@ for choices or NACA codes.
 | `--check`, `--dry-run` | Validate and print the report; do not start any CAD system |
 | `--plot` | Write `output/aircraft_preview.png` (three views) |
 | `--save PATH` | Save the part to this path: `.SLDPRT` for SolidWorks, `.CATPart` for CATIA (added if missing) |
+| `--step [PATH]` | Also export a STEP file: to `PATH` (`.step` added unless it ends in `.step` / `.stp`), or without `PATH` next to the `--save` file with the same name, or `output/aircraft.step` if the part is not saved |
 | `--new-part` | Always create a new part instead of rebuilding the active one (CATIA: instead of using an empty active part) |
 
 Exit codes: `0` success; `2` configuration rejected (the reasons are listed);
 `1` CAD automation is not available on this platform, or the part could not be
-saved.
+saved or exported to STEP.
 
 ### `aircraft_sweep.py`: design sweep
 
@@ -758,6 +766,7 @@ saved.
 | `build DIR` | Build every `design_*.json` in `DIR` into its own part |
 | `--cad solidworks\|catia` | CAD system for `build` (default `solidworks`): `.SLDPRT` or `.CATPart` files |
 | `--keep-open` | Leave the built parts open in the CAD system |
+| `--step` | With `build`: also export each part as `design_###.step` |
 
 `run` returns `2` when the sweep definition is invalid. `build` returns `1` if
 any design could not be built or saved.
@@ -789,6 +798,10 @@ any design could not be built or saved.
   Use them for reference dimensions or downstream features.
 - **Saving.** `--save` or the GUI's *Save part as* uses `SaveAs3` with a
   silent save. A failed save is retried and then reported as an error.
+- **STEP export.** `--step` (or the GUI switch) calls `SaveAs3` once more with
+  a `.step` path, saved as a copy, so the open document keeps its own name.
+  SolidWorks uses its STEP export options (AP214 unless changed in
+  *Tools > Options > System Options > Export*). Units are millimetres.
 
 ---
 
@@ -809,6 +822,7 @@ the nose tip, Y up, Z spanwise, mm). The steps map one to one:
 | Parameters | Global variables `AC_*` | Real parameters `AC_*` in the parameter set `Aircraft_Parameters` |
 | Clean-up | Hide construction planes | Hide the geometrical sets |
 | Report / save | Mass properties, `SaveAs3` (`.SLDPRT`) | SPA measure (volume, area), `SaveAs` (`.CATPart`) |
+| STEP export | `SaveAs3` as a copy (`.step`) | `ExportData(path, "stp")` |
 
 - **Model tree.** `PartBody` holds `Wing_Loft`, `Wing_Mirror`,
   `Fuselage_Loft` and `Tail_Loft_<panel>`. The section curves are in the
@@ -838,6 +852,9 @@ the nose tip, Y up, Z spanwise, mm). The steps map one to one:
   same file name, so if that name is already open (for example the window of
   your previous build), the part is saved under the next free name
   (`uav_2.CATPart`, `uav_3.CATPart`, …) and the log says so.
+- **STEP export.** `--step` (or the GUI switch) writes the part with
+  `ExportData` in CATIA's STEP format (settings under *Tools > Options >
+  General > Compatibility > STEP*). The part document itself is not renamed.
 
 ---
 
@@ -859,6 +876,7 @@ python src/tail_sw.py -c v_tail --tail-arm 1500 --dry-run --plot
 python src/tail_sw.py --wing-config wing.json --save C:\work\tail.SLDPRT
 
 python src/wing_solidworks.py --cad catia --save C:\work\wing.CATPart
+python src/fuselage_sw.py --step                       # also write output/fuselage.step
 python src/fuselage_sw.py --cad catia --new-part       # fuselage in a new CATPart ...
 python src/tail_sw.py -c t_tail --cad catia            # ... then the tail into it
 ```

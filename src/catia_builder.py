@@ -23,6 +23,7 @@ pure Python by those modules) and builds the same model in a CATPart:
     hide reference planes                   hide the construction geometrical sets
     mass properties                         SPAWorkbench measurable (volume, area)
     SaveAs3 (.SLDPRT)                       Document.SaveAs (.CATPart)
+    SaveAs3 as a copy (.step)               Document.ExportData(path, "stp")
 
 Coordinates are the same as in the SolidWorks model and need no conversion:
 X aft from the nose tip, Y up, Z spanwise (right wing +Z), millimetres
@@ -438,11 +439,7 @@ class CatiaPart:
                   f"saving as {os.path.basename(root)}_{n}{ext} instead.")
             path = f"{root}_{n}{ext}"
         err = None
-        alerts = None
-        with contextlib.suppress(Exception):
-            alerts = self.app.DisplayFileAlerts
-            self.app.DisplayFileAlerts = False
-        try:
+        with self.no_file_alerts():
             for k in range(tries):
                 try:
                     self.doc.SaveAs(path)
@@ -452,13 +449,58 @@ class CatiaPart:
                 except Exception as exc:
                     err = exc
                 time.sleep(1.0 + k)
+        print(f"  [error] could not save {path} ({err or 'file not written'}; "
+              "is the file open in CATIA or locked by another program?)")
+        return False
+
+    def export_step(self, path, tries=3) -> bool:
+        """Write a STEP copy of the part (CATIA's STEP settings, AP214 unless
+        changed in Tools > Options > General > Compatibility > STEP). The part
+        document itself is not renamed. Any old file of that name is replaced."""
+        path = os.path.abspath(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        root, _ = os.path.splitext(path)
+        # CATIA may put its own .stp on a name it does not recognise
+        written = [path] + [f for f in (path + ".stp", root + ".stp") if f != path]
+        with contextlib.suppress(OSError):
+            os.remove(path)               # a stale file must not pass for success
+        start = time.time() - 2.0         # file-time resolution margin
+
+        def fresh(f):
+            return (os.path.exists(f) and os.path.getsize(f) > 0
+                    and os.path.getmtime(f) >= start)
+
+        err = None
+        with self.no_file_alerts():
+            for k in range(tries):
+                try:
+                    self.doc.ExportData(path, "stp")
+                    for f in written:
+                        if fresh(f):
+                            if f != path:
+                                os.replace(f, path)
+                            print(f"  STEP exported to {path}")
+                            return True
+                except Exception as exc:
+                    err = exc
+                time.sleep(1.0 + k)
+        print(f"  [error] could not export STEP {path} ({err or 'file not written'}; "
+              "is the file open or locked by another program?)")
+        return False
+
+    @contextlib.contextmanager
+    def no_file_alerts(self):
+        """Overwrite files without CATIA's confirmation dialogs."""
+        alerts = None
+        with contextlib.suppress(Exception):
+            alerts = self.app.DisplayFileAlerts
+            self.app.DisplayFileAlerts = False
+        try:
+            yield
         finally:
             if alerts is not None:
                 with contextlib.suppress(Exception):
                     self.app.DisplayFileAlerts = alerts
-        print(f"  [error] could not save {path} ({err or 'file not written'}; "
-              "is the file open in CATIA or locked by another program?)")
-        return False
 
     def close(self):
         """Close the part document that was just built."""
@@ -564,10 +606,10 @@ def numeric_fields(obj, prefix, skip=()) -> dict:
 
 
 def build_component(kind: str, build_fn, params=None, save_path=None, reuse="project",
-                    label=None) -> bool:
+                    label=None, step_path=None) -> bool:
     """Standalone build of one component (used by the component scripts with
     --cad catia): open / reuse a part, delete that component's previous
-    geometry, build, record the parameters, update, view, save."""
+    geometry, build, record the parameters, update, view, save, export STEP."""
     prefixes, _ = COMPONENTS[kind]
     label = label or kind
     pset = f"{prefixes[0]}Parameters"
@@ -583,6 +625,8 @@ def build_component(kind: str, build_fn, params=None, save_path=None, reuse="pro
     cp.show_isometric()
     cp.report()
     saved = cp.save_as(save_path) if save_path else True
+    if step_path:
+        saved = cp.export_step(step_path) and saved
     print("Done.")
     return saved
 
@@ -610,7 +654,8 @@ class CatiaAircraftBuilder:
     def delete_existing(self):
         self.cp.delete_existing(AIRCRAFT_PREFIXES, (AIRCRAFT_PARAM_SET,))
 
-    def build(self, cfg, ac, save_path: str | None = None) -> bool:
+    def build(self, cfg, ac, save_path: str | None = None,
+              step_path: str | None = None) -> bool:
         from aircraft_sw import equation_values
         cp = self.cp
         self.open_part()
@@ -632,11 +677,16 @@ class CatiaAircraftBuilder:
         saved = True
         if save_path:
             saved = self.save_as(save_path)
+        if step_path:
+            saved = self.export_step(step_path) and saved
         print("Done.")
         return saved
 
     def save_as(self, path, tries=3) -> bool:
         return self.cp.save_as(path, tries)
+
+    def export_step(self, path, tries=3) -> bool:
+        return self.cp.export_step(path, tries)
 
     def close(self):
         self.cp.close()

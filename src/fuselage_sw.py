@@ -51,6 +51,7 @@ Usage
     python src/fuselage_sw.py --config fuselage.json       # parameters from JSON
     python src/fuselage_sw.py --dry-run --plot             # geometry check only
     python src/fuselage_sw.py --save C:\\work\\fuselage.SLDPRT
+    python src/fuselage_sw.py --step                       # also write output/fuselage.step
     python src/fuselage_sw.py --new-part                   # always start a new part
     python src/fuselage_sw.py --cad catia                  # build in CATIA V5 instead
 
@@ -73,7 +74,7 @@ from dataclasses import asdict, dataclass, fields
 
 import numpy as np
 
-from paths import output_path
+from paths import output_path, step_path
 
 
 # =============================================================================
@@ -591,7 +592,7 @@ class SolidWorksFuselageBuilder:
         return feat
 
     def build(self, p: FuselageParams, lay: Layout, stations: list[Station],
-              save_path: str | None = None):
+              save_path: str | None = None, step_path: str | None = None) -> bool:
         self.open_part()
         self.delete_existing()
         self.app.CommandInProgress = True              # speeds up API calls
@@ -621,10 +622,15 @@ class SolidWorksFuselageBuilder:
         self.model.ShowNamedView2("*Isometric", 7)
         self._call(self.model, "ViewZoomtofit2")
         self._report_mass_props()
+        ok = True
         if save_path:
             err = self.model.SaveAs3(os.path.abspath(save_path), 0, SW_SAVEAS_SILENT)
             print(f"  saved to {save_path}" if err == 0 else f"  [warn] save error {err}")
+        if step_path:
+            from wing_solidworks import export_step
+            ok = export_step(self.model, step_path)
         print("Done.")
+        return ok
 
     def _hide_construction(self):
         """Hide the station planes so the model view stays clean."""
@@ -738,6 +744,9 @@ def main(argv=None):
     ap.add_argument("-W", "--width", type=float, help="max width [mm]")
     ap.add_argument("-H", "--height", type=float, help="max height [mm]")
     ap.add_argument("--save", help="save the part to this .SLDPRT / .CATPart path")
+    ap.add_argument("--step", nargs="?", const="", metavar="PATH",
+                    help="also export a STEP file: to PATH, or next to --save (same name), "
+                         "or to output/fuselage.step")
     ap.add_argument("--new-part", action="store_true",
                     help="always create a new part instead of using the active one")
     ap.add_argument("--dry-run", action="store_true", help="geometry only, no CAD")
@@ -758,14 +767,16 @@ def main(argv=None):
     if sys.platform != "win32":
         print("CAD automation needs Windows; use --dry-run elsewhere.")
         return 1
+    step = step_path(args.step, args.save, "fuselage")
     if args.cad == "catia":
         import catia_builder as C
         saved = C.build_component(
             "fuselage", lambda cp: C.build_fuselage(cp, p, lay, stations), p, args.save,
-            reuse="never" if args.new_part else "project")
+            reuse="never" if args.new_part else "project", step_path=step)
         return 0 if saved else 1
-    SolidWorksFuselageBuilder(new_part=args.new_part).build(p, lay, stations, args.save)
-    return 0
+    ok = SolidWorksFuselageBuilder(new_part=args.new_part).build(p, lay, stations,
+                                                                 args.save, step)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

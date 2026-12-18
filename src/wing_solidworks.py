@@ -49,7 +49,7 @@ Usage
     python src/wing_solidworks.py --config wing.json       # parameters from JSON
     python src/wing_solidworks.py --dry-run --plot         # geometry check only, no SolidWorks
     python src/wing_solidworks.py --cad catia              # build in CATIA V5 instead
-    python src/wing_solidworks.py --save C:\\work\\wing.SLDPRT
+    python src/wing_solidworks.py --save C:\\work\\wing.SLDPRT --step   # + C:\\work\\wing.step
 
 Example wing.json (any subset of WingParams fields):
     {"aspect_ratio": 10, "taper_ratio": 0.45, "span_mm": 3000,
@@ -68,7 +68,7 @@ from dataclasses import dataclass, asdict, fields
 
 import numpy as np
 
-from paths import output_path
+from paths import output_path, step_path
 
 
 # =============================================================================
@@ -315,7 +315,32 @@ SW_REFPLANE_DISTANCE = 8              # swRefPlaneReferenceConstraint_Distance
 SW_REFPLANE_FLIP = 256                # swRefPlaneReferenceConstraint_OptionFlip
 SW_SOLID_BODY = 0                     # swBodyType_e
 SW_SAVEAS_SILENT = 1                  # swSaveAsOptions_Silent
+SW_SAVEAS_COPY = 2                    # swSaveAsOptions_Copy
 MM = 1e-3                             # SolidWorks API works in metres
+
+
+def export_step(model, path: str, tries: int = 3) -> bool:
+    """Write a STEP copy of the part. SolidWorks picks the format from the
+    extension (.step / .stp) and uses its STEP export options (AP214 unless
+    changed in Tools > Options > Export). Saved as a copy, so the open
+    document keeps its own file and name. Any old file of that name is
+    replaced."""
+    import contextlib
+    import time
+    path = os.path.abspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.remove(path)                   # a stale file must not pass for success
+    err = None
+    for k in range(tries):
+        err = model.SaveAs3(path, 0, SW_SAVEAS_SILENT | SW_SAVEAS_COPY)
+        if err == 0 and os.path.exists(path) and os.path.getsize(path) > 0:
+            print(f"  STEP exported to {path}")
+            return True
+        time.sleep(1.0 + k)
+    print(f"  [error] could not export STEP {path} (SolidWorks error {err}; "
+          "is the file open or locked by another program?)")
+    return False
 
 
 class SolidWorksWingBuilder:
@@ -512,7 +537,7 @@ class SolidWorksWingBuilder:
             feat.Name = "Wing_Mirror"
 
     def build(self, p: WingParams, pf: Planform, sections: list[Section],
-              save_path: str | None = None):
+              save_path: str | None = None, step_path: str | None = None) -> bool:
         print("Connecting to SolidWorks ...")
         self.new_part()
         self.app.CommandInProgress = True            # speeds up API calls
@@ -535,10 +560,14 @@ class SolidWorksWingBuilder:
         self.model.ShowNamedView2("*Isometric", 7)
         self._call_com_method(self.model, "ViewZoomtofit2")
 
+        ok = True
         if save_path:
             err = self.model.SaveAs3(os.path.abspath(save_path), 0, SW_SAVEAS_SILENT)
             print(f"  saved to {save_path}" if err == 0 else f"  [warn] save error {err}")
+        if step_path:
+            ok = export_step(self.model, step_path)
         print("Done.")
+        return ok
 
 
 # =============================================================================
@@ -624,6 +653,9 @@ def main(argv=None):
     ap.add_argument("--config", help="JSON file with WingParams overrides")
     ap.add_argument("--airfoil", help="airfoil .dat file (Selig or Lednicer)")
     ap.add_argument("--save", help="save the part to this .SLDPRT / .CATPart path")
+    ap.add_argument("--step", nargs="?", const="", metavar="PATH",
+                    help="also export a STEP file: to PATH, or next to --save (same name), "
+                         "or to output/wing.step")
     ap.add_argument("--dry-run", action="store_true", help="geometry only, no CAD")
     ap.add_argument("--plot", action="store_true", help="save output/wing_preview.png")
     ap.add_argument("--export", metavar="DIR", help="write section XYZ files to DIR")
@@ -648,14 +680,15 @@ def main(argv=None):
     if sys.platform != "win32":
         print("CAD automation needs Windows; use --dry-run elsewhere.")
         return 1
+    step = step_path(args.step, args.save, "wing")
     if args.cad == "catia":                          # same sections, CATIA V5 builder
         import catia_builder as C
         saved = C.build_component(
             "wing", lambda cp: C.build_wing(cp, sections, mirror=p.mirror), p, args.save,
-            reuse="empty")
+            reuse="empty", step_path=step)
         return 0 if saved else 1
-    SolidWorksWingBuilder(visible=True).build(p, pf, sections, args.save)
-    return 0
+    ok = SolidWorksWingBuilder(visible=True).build(p, pf, sections, args.save, step)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -25,8 +25,9 @@ The sweep definition is stored in the configuration file under "sweep":
 Usage:
   python src/aircraft_sweep.py run   [--config FILE] [--vary wing.span_mm=3000:5000:5 ...]
                                  [--mode grid|linked|random] [--samples N] [--out DIR]
-  python src/aircraft_sweep.py build DIR [--keep-open] [--cad solidworks|catia]
+  python src/aircraft_sweep.py build DIR [--keep-open] [--cad solidworks|catia] [--step]
                                                        # build every design_*.json in DIR
+                                                       # (--step: also design_###.step)
 """
 
 from __future__ import annotations
@@ -349,9 +350,10 @@ def write_designs(base: dict, designs, folder, previews=False, progress=None):
     return written, csv_path
 
 
-def build_folder(folder, keep_open=False, cad=A.DEFAULT_CAD) -> int:
+def build_folder(folder, keep_open=False, cad=A.DEFAULT_CAD, step=False) -> int:
     """Build every design_*.json in `folder` into its own part in the chosen
-    CAD system (design_###.SLDPRT for SolidWorks, design_###.CATPart for CATIA)."""
+    CAD system (design_###.SLDPRT for SolidWorks, design_###.CATPart for CATIA),
+    with step=True also exported as design_###.step."""
     files = sorted(glob.glob(os.path.join(folder, "design_*.json")))
     if not files:
         print(f"No design_*.json files in {folder}")
@@ -371,7 +373,9 @@ def build_folder(folder, keep_open=False, cad=A.DEFAULT_CAD) -> int:
             if builder is None:
                 builder = A.make_builder(cad, new_part=True)
             try:
-                saved = builder.build(cfg, ac, os.path.join(folder, name + A.cad_extension(cad)))
+                base = os.path.join(folder, name)
+                saved = builder.build(cfg, ac, base + A.cad_extension(cad),
+                                      base + ".step" if step else None)
             finally:                       # never leave a half-built part open
                 if not keep_open and getattr(builder, "model", None) is not None:
                     try:
@@ -423,10 +427,12 @@ def main(argv=None):
     b.add_argument("--cad", choices=list(A.CAD_SYSTEMS), default=A.DEFAULT_CAD,
                    help="CAD system to build in (default: %(default)s)")
     b.add_argument("--keep-open", action="store_true", help="leave the parts open")
+    b.add_argument("--step", action="store_true",
+                   help="also export each part as design_###.step")
     args = ap.parse_args(argv)
 
     if args.cmd == "build":
-        return build_folder(args.folder, args.keep_open, args.cad)
+        return build_folder(args.folder, args.keep_open, args.cad, args.step)
 
     with open(args.config) as fh:
         raw = json.load(fh)
