@@ -47,6 +47,11 @@ that satisfy every parameter limit and every cross-component rule are built.
 - **Realistic components.**
   - **Wing:** tapered, swept, dihedral and twisted, with NACA 4-digit or
     Selig/Lednicer `.dat` airfoils.
+  - **Airfoils:** design them in **pythonFoil** (NACA 4/5-digit, modified,
+    reflexed and 16-series, thickness, camber, flap and TE-gap edits). The
+    sidebar's **Airfoil Designer** button opens it. Every `.dat` saved into the
+    [`Airfoils/`](Airfoils/) library is assigned automatically and listed for
+    selection.
   - **Fuselage:** superellipse cross-sections, a drooped nose, an avionics or
     canopy hump, a constant mid-body and an upswept tail cone.
   - **Tail:** seven layouts, sized with tail volume coefficients: conventional,
@@ -212,6 +217,8 @@ python src/aircraft_sweep.py build designs --cad catia   # one .CATPart per vali
 ├── run_bat.bat               Windows launcher: sets up .venv, then starts the GUI
 ├── src/                      all application code
 ├── configs/                  aircraft configurations (JSON)
+├── Airfoils/                 airfoil library (.dat), shared with pythonFoil
+├── pythonFoil/               airfoil design tool (own README and environment)
 ├── docs/                     API references and images
 │   └── images/               preview images used in this README
 ├── examples/parts/           sample SolidWorks parts
@@ -235,7 +242,8 @@ name, so they work from any folder; the default configuration and the
 | [`src/wing_solidworks.py`](src/wing_solidworks.py) | Wing geometry (planform, airfoils, sections) and SolidWorks wing builder; also usable on its own |
 | [`src/fuselage_sw.py`](src/fuselage_sw.py) | Fuselage geometry (body lines, superellipse sections) and SolidWorks fuselage builder; also usable on its own |
 | [`src/tail_sw.py`](src/tail_sw.py) | Tail geometry (7 layouts, volume-coefficient sizing) and SolidWorks tail builder; also usable on its own |
-| [`src/paths.py`](src/paths.py) | Project folders in one place: project root, `configs/`, `output/` (or the exe's folder in the stand-alone app) |
+| [`src/airfoils.py`](src/airfoils.py) | Airfoil library (`Airfoils/`): lists and checks `.dat` files; finds and starts pythonFoil as a separate process |
+| [`src/paths.py`](src/paths.py) | Project folders in one place: project root, `configs/`, `output/`, `Airfoils/` (or the exe's folder in the stand-alone app) |
 | [`docs/solidworks_api.md`](docs/solidworks_api.md) | Every SolidWorks API call the aircraft build makes, in build order, with a one-line explanation each |
 | [`docs/catia_api.md`](docs/catia_api.md) | Every CATIA V5 API call the aircraft build makes, in build order, with a one-line explanation each |
 | [`docs/images/`](docs/images/) | Aircraft, wing, fuselage and tail preview images |
@@ -408,7 +416,7 @@ The defaults satisfy every constraint, with all seven tail layouts.
 | `twist_axis` | 0.25 | 0 – 1 |  | Chord fraction the sections are twisted about |
 | `n_stations` | 6 | 2 – 12 |  | Loft sections from root to tip |
 | `naca` | `4412` | 4 digits |  | NACA 4-digit section (used when no airfoil file is set) |
-| `airfoil_file` | (empty) | empty or `.dat` path |  | Selig / Lednicer .dat file; empty = use the NACA section |
+| `airfoil_file` | (empty) | empty or `.dat` path |  | Selig / Lednicer .dat file (e.g. `Airfoils/sd7062.dat`); empty = use the NACA section |
 | `n_points_per_surface` | 0 | 0 – 200 |  | 0 = use the airfoil points as they are, 10-200 = cosine resampling |
 
 #### `fuselage`
@@ -625,6 +633,46 @@ with a caption saying so.
   keeps a readable height.
 - While you drag a slider, the preview waits and redraws once when you release.
 
+### Airfoils and pythonFoil
+
+pythonFoil (the [`pythonFoil/`](pythonFoil/) folder) is the built-in airfoil
+design tool with its own window and Python environment. The two programs share
+only `.dat` files in the [`Airfoils/`](Airfoils/) folder:
+
+1. Press **Airfoil Designer** in the sidebar. pythonFoil opens in its own window,
+   on the current airfoil: the `.dat` file if one is set, otherwise the NACA
+   code. Press it on the **Tail** page to design the tail airfoil; on any other
+   page it designs the wing airfoil.
+2. Design the section in pythonFoil and save it with **Save .dat…**. The
+   dialog opens in `Airfoils/`.
+3. The Aircraft Designer notices the new or changed file within a few seconds and
+   checks it. If it is valid, the file becomes the wing (or tail) **Airfoil
+   file**, and the aircraft is checked and previewed again. Saving the same
+   file again updates the aircraft too. The status bar names the airfoil, or
+   the reason it was rejected.
+
+The **Airfoil file** row on the Wing and Tail pages is a list of every `.dat`
+in `Airfoils/`. It updates when files are added or removed. *(NACA section)*
+returns to the NACA code. **Browse…** (starting in `Airfoils/`) or a typed
+path still accepts any `.dat` file elsewhere. Library files are stored in the
+configuration as `Airfoils/<name>.dat`, so configurations stay valid when the
+program folder moves. Builds use exactly the selected file, in SolidWorks and
+CATIA alike.
+
+Every file is read as the build reads it before it is used. A file is
+refused, with the reason, if it is missing or unreadable, has too few points,
+contains invalid numbers, holds several elements (pythonFoil's multi-element
+`999.9` text), or has a surface that folds back in x (rotated or extreme flap
+deflections, crossing surfaces). Mild flap deflections that stay single-valued
+are accepted.
+
+pythonFoil is found in `pythonFoil/` inside or next to the program folder, or
+in the folder named by the `PYTHONFOIL_DIR` environment variable. Otherwise
+you are asked for it once, and your choice is remembered. It runs with its own
+`pythonFoil/.venv` (PyQt5); without one, a Python on `PATH` is used, as
+`run_pythonFoil.bat` does. pythonFoil keeps working on its own exactly as
+before.
+
 ### Building and exporting (Build & Export page)
 
 - **CAD software.** *SolidWorks* or *CATIA V5*. The same selector is in the
@@ -635,16 +683,21 @@ with a caption saying so.
 - **Always create a new part.** When this is off, SolidWorks rebuilds the
   aircraft in the active part, and CATIA builds in the active part only if it
   is completely empty (a part with anything in it is never changed; a new
-  window opens instead). When it is on, every build opens a new part.
+  window opens instead). When it is on, every build opens a new part. It is
+  on when the program starts and when a configuration is opened.
 - **Save part as.** An optional `.SLDPRT` (SolidWorks) or `.CATPart` (CATIA)
   path. Switching the CAD software changes the extension of a typed path.
 - **Also export a STEP file.** Writes a `.step` copy of the part as well: next
   to the saved part with the same name, or `output/aircraft.step` when no save
   path is given. The switch is shared with the *STEP files* box on the sweep
-  page and remembered for the next start.
+  page and is on when the program starts.
 - **Build aircraft in SolidWorks / CATIA V5.** Runs `aircraft_sw.py --cad …`
   with the current values (written to `%TEMP%\aircraft_designer_config.json`)
   and streams the log into the page.
+- **Stop build.** While a build runs, the build button (and **Build ▸** in the
+  status card) turns into a red **Stop** button. It ends the build script.
+  SolidWorks or CATIA stays open with what was built so far, unsaved. The sweep's
+  *Build valid designs* button works the same way.
 - **Export preview image…** Saves a PNG three-view drawing. The save dialogs
   for the image and the report start in `output/`.
 - **Export report…** Saves a text report: parameters with ranges, derived
@@ -931,6 +984,9 @@ The GUI sliders, number filters and sweep limits all follow automatically.
 | GUI changes not visible | A running GUI keeps the code it was started with. Close and restart it after updating the files. |
 | `run_bat.bat` says Python was not found | Install Python 3.10+ with *"Add python.exe to PATH"*, then run it again. If `.venv` was made with an older Python, delete the `.venv` folder first. |
 | Packages seem out of date | Run `run_bat.bat --install`, or delete `.venv\requirements.installed` to force a reinstall on the next start. |
+| *"pythonFoil stopped with an error"* / missing PyQt5 | Run `run_pythonFoil.bat` in the `pythonFoil` folder once. It installs pythonFoil's packages. The Aircraft Designer's own environment does not need PyQt5. |
+| A saved airfoil is not picked up | Save it with pythonFoil's **Save .dat…** into `Airfoils/` (the default *Save…* writes JavaFoil `.txt`). Auto-assignment works for a pythonFoil started with the **Airfoil Designer** button; other files can be chosen from the list. |
+| *"airfoil_file: … folds back in x"* / *"… multi-element"* | The section is not a single airfoil with two single-valued surfaces. Save one element without rotation or an extreme flap deflection. |
 | Formulas look wrong after a matplotlib update | Delete `%LOCALAPPDATA%\AircraftDesigner\tex`; the cache is rebuilt automatically. |
 
 ---

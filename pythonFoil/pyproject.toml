@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pythonfoil"
+dynamic = ["version"]
+description = "Airfoil geometry tool (NACA generators, modification, CAD export) with a complete Python API and a PyQt5 GUI"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.21"]
+keywords = ["airfoil", "NACA", "aerodynamics", "geometry", "JavaFoil", "CAD"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.5"]
+gui = ["matplotlib>=3.5", "PyQt5>=5.15"]
+all = ["matplotlib>=3.5", "PyQt5>=5.15"]
+
+[project.scripts]
+pythonfoil = "pythonfoil.cli:main"
+
+[project.gui-scripts]
+pythonfoil-gui = "pythonfoil.gui:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "pythonfoil._version.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

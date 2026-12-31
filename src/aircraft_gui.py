@@ -10,7 +10,9 @@ aircraft_config.json in one window:
     is filtered as you type (only numbers, nothing beyond the limits) and
     out-of-range values are clamped on Enter / leaving the field
   * dropdowns for choices (tail layout), checked text fields (NACA codes)
-    and a file picker for airfoil .dat files
+    and a list of the airfoil .dat files in Airfoils/ (plus a file picker)
+  * an 'Airfoil' button that opens pythonFoil (a separate program); airfoils
+    it saves into Airfoils/ are checked and assigned automatically
   * live analysis of the complete aircraft after every change: all
     cross-component constraints, fit checks, derived geometry and a
     three-view preview; parameters involved in a violated rule are marked
@@ -46,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 import types
 from tkinter import filedialog, messagebox, ttk
@@ -64,8 +67,10 @@ from PIL import Image, ImageColor
 
 import aircraft_sw as A
 import aircraft_sweep as S
+import airfoils as AF
 import fuselage_sw as F
 import tail_sw as T
+from paths import AIRFOIL_DIR_NAME, airfoil_dir, portable_airfoil, resolve_airfoil
 
 
 def _tune_customtkinter():
@@ -106,6 +111,38 @@ def _tune_customtkinter():
 
 
 _tune_customtkinter()
+
+
+def _no_full_repaint_on_resize(widget):
+    """Windows only: stop Windows from repainting every Tk widget on each resize step.
+
+    On Windows each Tk widget is a native child window of the window class "TkChild",
+    which Tk registers with CS_HREDRAW | CS_VREDRAW. Those styles make Windows throw
+    away and repaint the *whole* window whenever its size changes by even one pixel,
+    and a window resize resizes hundreds of frames, canvases and labels at once - so
+    every step of a resize repainted nearly every widget in the application. That
+    native repaint, not Python, was most of the cost of resizing (and of maximising).
+    Without the styles Windows repaints only the parts a size change uncovers; Tk
+    redraws its widgets on <Expose> / <Configure> itself, so nothing looks different.
+    The style belongs to the window class, so one call covers every Tk widget,
+    including those created later."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        user32 = ctypes.WinDLL("user32")            # private copy: own argtypes
+        get = getattr(user32, "GetClassLongPtrW", None) or user32.GetClassLongW
+        put = getattr(user32, "SetClassLongPtrW", None) or user32.SetClassLongW
+        get.restype, get.argtypes = ctypes.c_size_t, (wt.HWND, ctypes.c_int)
+        put.restype, put.argtypes = ctypes.c_size_t, (wt.HWND, ctypes.c_int, ctypes.c_size_t)
+        GCL_STYLE, CS_HREDRAW, CS_VREDRAW = -26, 0x2, 0x1
+        hwnd = widget.winfo_id()                    # a TkChild window
+        style = get(hwnd, GCL_STYLE)
+        if style & (CS_HREDRAW | CS_VREDRAW):
+            put(hwnd, GCL_STYLE, style & ~(CS_HREDRAW | CS_VREDRAW))
+    except Exception:                               # never worth failing the start for
+        pass
 
 HERE = A.APP_DIR                   # program folder (next to the exe when packaged)
 APP_NAME = "Aircraft Designer"
@@ -167,6 +204,7 @@ def save_settings(**values):
 # ---- colours (light, dark) ---------------------------------------------------
 OK = ("#1f9d55", "#34d399")
 ERR = ("#d64545", "#f87171")
+STOP_HOVER = ("#b42f2f", "#dc5050")              # Stop build button, hovered
 WARN = ("#c27803", "#fbbf24")
 MUTED = ("gray40", "gray62")
 DISABLED = ("gray70", "gray35")
@@ -326,6 +364,8 @@ TAIL_CHOICES = {
     "y_tail": "Y-tail (V + ventral fin)",
 }
 V_TYPES = {"v_tail", "inverted_v", "y_tail"}
+NO_AIRFOIL_FILE = "(NACA section)"       # airfoil list entry for "no file"
+AIRFOIL_WATCH_MS = 1200                  # how often the Airfoils/ folder is checked
 
 
 def pretty(name: str) -> str:
@@ -457,6 +497,24 @@ def tex_image(text: str, size: float = 13, colors=TEX_COLORS):
                            size=(max(1, round(w / _TEX_SS)), max(1, round(h / _TEX_SS))))
         _TEX_CACHE[key] = img
     return img
+
+
+def airfoil_icon(color: str = "white", width: int = 22, height: int = 9):
+    """CTkImage of a cambered airfoil silhouette (anti-aliased, hi-DPI); the
+    thickness is exaggerated so the section reads at icon size."""
+    from PIL import ImageDraw
+    af = A.W.naca4("4418", 40)
+    pts = np.vstack([af.upper, af.lower[1:]])          # TE -> LE -> TE outline
+    ss = 8                                              # supersampling
+    W_, H_ = width * ss * 2, height * ss * 2            # 2x for hi-DPI displays
+    y_lo, y_hi = pts[:, 1].min(), pts[:, 1].max()
+    sx, sy = W_ - 2 * ss, (H_ - 2 * ss) / (y_hi - y_lo)
+    poly = [(ss + x * sx, H_ - ss - (y - y_lo) * sy) for x, y in pts]
+    mask = Image.new("L", (W_, H_), 0)
+    ImageDraw.Draw(mask).polygon(poly, fill=255)
+    mask = mask.resize((width * 2, height * 2), Image.LANCZOS)
+    img = _tint(mask, color)
+    return ctk.CTkImage(light_image=img, dark_image=img, size=(width, height))
 
 
 def all_formula_texts(raw: dict) -> list:
@@ -639,14 +697,16 @@ class LiteLabel(tk.Label):
     A CTkLabel is a frame + canvas + label with its own drawing code; for the many
     static texts of the parameter pages this single widget is far cheaper to create,
     lay out and recolour. Colours are (light, dark) pairs like everywhere in CTk;
-    `bg` must be the colour of the surface the label sits on."""
+    `bg` must be the colour of the surface the label sits on. `min_height` (logical
+    px) gives a single-line label the height of a CTkLabel (28 px by default), so a
+    CTkLabel can be swapped for this one without changing the layout."""
 
     def __init__(self, master, text="", font=None, fg=MUTED, bg=CARD, image=None,
-                 wraplength=0, **kw):
+                 wraplength=0, min_height=0, **kw):
         super().__init__(master, text=text, bd=0, highlightthickness=0, padx=0, pady=0,
                          **kw)
         self._font, self._fg, self._bg = font, fg, bg
-        self._img, self._wrap = image, wraplength
+        self._img, self._wrap, self._min_h = image, wraplength, min_height
         self._mode = 1 if ctk.get_appearance_mode() == "Dark" else 0
         self._scale = ctk.ScalingTracker.get_widget_scaling(master)
         ctk.AppearanceModeTracker.add(self._on_mode, self)
@@ -662,6 +722,14 @@ class LiteLabel(tk.Label):
             f = self._font
             opts["font"] = (f.cget("family"), -abs(round(f.cget("size") * self._scale)),
                             f.cget("weight"))
+        self._odd_px = 0
+        if self._min_h:
+            # a CTkLabel centres its text in a box of min_height (Tk rounds the size
+            # to whole pixels): the same space above / below, an odd pixel below
+            line = int(self.tk.call("font", "metrics", opts.get("font", self.cget("font")),
+                                    "-linespace"))
+            gap = max(0, _ctk_px(self._min_h, self._scale) - line)
+            opts["pady"], self._odd_px = gap // 2, gap % 2
         if self._wrap:
             opts["wraplength"] = int(self._wrap * self._scale)
         if self._img is not None:
@@ -700,6 +768,76 @@ class LiteLabel(tk.Label):
         super().destroy()
 
 
+def _ctk_px(v, scale):
+    """Logical px -> screen px exactly as CTk does it (whole numbers are truncated),
+    so a plain Tk widget lines up pixel for pixel with the CTk widget it replaces."""
+    return v * scale if isinstance(v, float) else int(v * scale)
+
+
+def _scale_pads(kw, scale):
+    """Geometry-manager padding in logical px -> screen px (as CTk widgets do)."""
+    def px(v):
+        return tuple(_ctk_px(x, scale) for x in v) if isinstance(v, tuple) else _ctk_px(v, scale)
+    return {k: px(v) if k in ("padx", "pady", "ipadx", "ipady") else v for k, v in kw.items()}
+
+
+class ScaledLabel(LiteLabel):
+    """LiteLabel whose grid / pack padding is in logical px and follows the UI / DPI
+    scale, exactly like a CTkLabel's - so it can replace a CTkLabel one-for-one."""
+
+    _geo = None                                     # ("grid" | "pack", options)
+
+    def _pads(self, kw):
+        kw = _scale_pads(kw, self._scale)
+        # always pass pady: a re-grid after a scale change must also be able to
+        # remove the odd pixel (Tk keeps any option that is not given)
+        pady = kw.get("pady", 0)
+        top, bottom = pady if isinstance(pady, tuple) else (pady, pady)
+        kw["pady"] = (top, bottom + self._odd_px)   # see LiteLabel._apply
+        return kw
+
+    def grid(self, cnf=None, **kw):
+        kw.update(cnf or {})
+        if kw:
+            self._geo = ("grid", kw)
+            super().grid_configure(**self._pads(kw))
+        else:
+            super().grid_configure()
+
+    grid_configure = grid
+
+    def pack(self, cnf=None, **kw):
+        kw.update(cnf or {})
+        self._geo = ("pack", kw)
+        super().pack_configure(**self._pads(kw))
+
+    pack_configure = pack
+
+    def _placed(self, kw):
+        kw = {k: _ctk_px(v, self._scale) if k in ("x", "y") else v for k, v in kw.items()}
+        if self._min_h and "height" not in kw:      # the full CTkLabel height
+            kw["height"] = _ctk_px(self._min_h, self._scale)
+        return kw
+
+    def place(self, cnf=None, **kw):
+        kw.update(cnf or {})
+        self._geo = ("place", kw)
+        super().place_configure(**self._placed(kw))
+
+    place_configure = place
+
+    def _on_scale(self, widget_scaling, window_scaling):
+        super()._on_scale(widget_scaling, window_scaling)
+        if self._geo and self.winfo_manager() == self._geo[0]:
+            manager, kw = self._geo
+            if manager == "place":
+                tk.Label.place_configure(self, **self._placed(kw))
+            else:
+                configure = (tk.Label.grid_configure if manager == "grid"
+                             else tk.Label.pack_configure)
+                configure(self, **self._pads(kw))
+
+
 class LiteFrame(tk.Frame):
     """Plain Tk frame for pure layout containers that behaves like a transparent
     CTkFrame: it follows CTk's light / dark mode and scales its grid padding.
@@ -708,15 +846,25 @@ class LiteFrame(tk.Frame):
     every resize; for the page area and the containers inside each parameter row
     (row, controls, formula) that was the largest single cost of resizing a page."""
 
-    def __init__(self, master, bg=CARD, **kw):
+    def __init__(self, master, bg=CARD, width=0, height=0, ctk_pads=False, **kw):
         super().__init__(master, bd=0, highlightthickness=0, **kw)
         self._bg = bg
+        self._size = (width, height)            # logical px, scaled like CTk sizes
+        # ctk_pads: scale grid padding exactly as a CTkFrame does (for frames that
+        # replace one); the parameter rows keep the rounding they were laid out with
+        self._ctk_pads = ctk_pads
         self._mode = 1 if ctk.get_appearance_mode() == "Dark" else 0
         self._scale = ctk.ScalingTracker.get_widget_scaling(master)
         self._grid_kw = {}
         ctk.AppearanceModeTracker.add(self._on_mode, self)
         ctk.ScalingTracker.add_widget(self._on_scale, self)
         self._apply()
+        self._apply_size()
+
+    def _apply_size(self):
+        w, h = self._size
+        if w or h:
+            super().configure(width=_ctk_px(w, self._scale), height=_ctk_px(h, self._scale))
 
     def cget(self, key):
         # CTk widgets read the colour of a plain Tk parent with cget("bg"); return the
@@ -732,6 +880,9 @@ class LiteFrame(tk.Frame):
         super().configure(bg=bg)
 
     def _scaled(self, kw):
+        if self._ctk_pads:
+            return _scale_pads(kw, self._scale)
+
         def px(v):
             return tuple(round(x * self._scale) for x in v) if isinstance(v, tuple) \
                 else round(v * self._scale)
@@ -758,6 +909,7 @@ class LiteFrame(tk.Frame):
     def _on_scale(self, widget_scaling, _window_scaling):
         if widget_scaling != self._scale:
             self._scale = widget_scaling
+            self._apply_size()
             if self._grid_kw and self.winfo_manager() == "grid":
                 super().grid_configure(**self._scaled(self._grid_kw))
 
@@ -900,18 +1052,30 @@ class ParamRow:
         self.default_border = ctk.ThemeManager.theme["CTkEntry"]["border_color"]
 
     def _build_file(self, ctrl):
-        self.entry = ctk.CTkEntry(ctrl, width=200, placeholder_text="(use NACA section)",
-                                  font=self.app.f_small, bg_color=CARD)
+        # the library (Airfoils/*.dat) as a drop-down; any path can still be typed
+        # or picked with Browse
+        self.entry = ctk.CTkComboBox(ctrl, width=220, font=self.app.f_small, bg_color=CARD,
+                                     values=[NO_AIRFOIL_FILE, *self.app.airfoil_list],
+                                     command=self._pick_file)
         self.entry.grid(row=0, column=0)
         self.entry.bind("<Return>", self.commit)
         self.entry.bind("<FocusOut>", self.commit)
         self.browse = ctk.CTkButton(ctrl, text="Browse…", width=74, command=self._browse,
                                     bg_color=CARD)
         self.browse.grid(row=0, column=1, padx=(6, 0))
-        LiteLabel(ctrl, text=".dat (Selig / Lednicer) - empty = NACA",
+        LiteLabel(ctrl, text=f".dat in {AIRFOIL_DIR_NAME}/ or Browse - {NO_AIRFOIL_FILE} = NACA",
                   font=self.app.f_tiny).grid(row=1, column=0, columnspan=2, sticky="w",
                                              pady=(3, 0))
-        self.default_border = ctk.ThemeManager.theme["CTkEntry"]["border_color"]
+        self.default_border = ctk.ThemeManager.theme["CTkComboBox"]["border_color"]
+
+    def set_choices(self, airfoils):
+        """New contents of the Airfoils/ folder (file rows only)."""
+        if self.kind == "file":
+            self.entry.configure(values=[NO_AIRFOIL_FILE, *airfoils])
+
+    def _pick_file(self, choice):
+        self._set_entry("" if choice == NO_AIRFOIL_FILE else choice)
+        self.commit()
 
     # ---- values ------------------------------------------------------------------
     def value(self):
@@ -928,9 +1092,12 @@ class ParamRow:
             st = self.entry.cget("state")
             if st != "normal":
                 self.entry.configure(state="normal")
-            self.entry.delete(0, "end")
-            if text != "":
-                self.entry.insert(0, text)
+            if self.kind == "file":                     # combo box: no delete / insert
+                self.entry.set(text)
+            else:
+                self.entry.delete(0, "end")
+                if text != "":
+                    self.entry.insert(0, text)
             if st != "normal":
                 self.entry.configure(state=st)
         finally:
@@ -1030,10 +1197,22 @@ class ParamRow:
             self.show_value(v)
             return
         pattern = self.spec.get("pattern", "")
-        if self.kind == "file" and text and not os.path.isfile(text):
-            self.app.flash(f"{self.title}: file not found - restored.", "warn")
-            self.show_value(self.value())
-            return
+        if self.kind == "file":
+            if text == NO_AIRFOIL_FILE:
+                text = ""
+            if text and text != self.value():
+                if not os.path.isfile(resolve_airfoil(text)):
+                    self.app.flash(f"{self.title}: file not found - restored.", "warn")
+                    self.show_value(self.value())
+                    return
+                try:                                   # read it as the build will
+                    AF.check_file(text)
+                except ValueError as exc:
+                    self.app.flash(f"{self.title}: {exc} - restored.", "warn")
+                    self.show_value(self.value())
+                    return
+                text = portable_airfoil(text)          # 'Airfoils/<name>.dat' for the library
+            self._set_entry(text)
         if pattern and not re.search(pattern, text):
             self.app.flash(f"{self.title}: '{text}' is not valid ({self.desc.cget('text')}) "
                            "- restored.", "warn")
@@ -1043,7 +1222,7 @@ class ParamRow:
         self._border(False)
 
     def _browse(self):
-        path = filedialog.askopenfilename(title="Select airfoil", initialdir=HERE,
+        path = filedialog.askopenfilename(title="Select airfoil", initialdir=airfoil_dir(),
                                           filetypes=[("Airfoil coordinates", "*.dat"),
                                                      ("All files", "*.*")])
         if path:
@@ -1334,6 +1513,7 @@ class ParamRow:
 class AircraftDesigner(ctk.CTk):
     def __init__(self, config_path: str):
         super().__init__()
+        _no_full_repaint_on_resize(self)
         # CTk binds <Configure> on the root window. Tk runs a root binding for the
         # <Configure> of every child widget too, so each resize step called CTk's
         # handler (two window-size queries) once per widget - thousands of times.
@@ -1365,8 +1545,8 @@ class AircraftDesigner(ctk.CTk):
         self.cad = cad if cad in A.CAD_SYSTEMS else A.DEFAULT_CAD
         self.cad_label_var = tk.StringVar(value=A.cad_label(self.cad))
         self.run_cad = self.cad           # CAD software of the running / last build
-        self.step_var = tk.BooleanVar(value=bool(load_settings().get("step", False)))
-        self.step_var.trace_add("write", lambda *_: save_settings(step=self.step_var.get()))
+        self.step_var = tk.BooleanVar(value=True)         # STEP export: on at every start
+        self.stopping, self.run_started = False, 0.0      # Stop pressed / build start time
         self.sweep_designs, self.sweep_base, self.sweep_used = [], None, []
         self.sweep_base_key, self.sweep_thread, self.sweep_q = None, None, queue.Queue()
         self.sweep_stop = threading.Event()
@@ -1390,12 +1570,20 @@ class AircraftDesigner(ctk.CTk):
         self._preview_size = None         # canvas size the preview was last rendered for
         self._preview_pending = None      # canvas size waiting to be rendered
         self._preview_resize_job = None
+        # airfoil library (Airfoils/) and the separate pythonFoil tool
+        self.airfoil_list = AF.list_airfoils()     # what the airfoil drop-downs offer
+        self.pf_proc = None                        # pythonFoil started from here
+        self.pf_target = "wing"                    # component its airfoils are assigned to
+        self._af_seen = {}                         # library files already handled
+        self._af_pending = {}                      # changed files waiting to settle
+        self._af_text_seen = {}                    # .txt files (wrong save format) seen
 
         self._build_layout()
         ctk.AppearanceModeTracker.add(self._on_appearance, self)
         self.load(config_path)
         self.bind_all("<Control-s>", lambda e: self.save())
         self.bind_all("<Control-o>", lambda e: self.open_dialog())
+        self.after(AIRFOIL_WATCH_MS, self._watch_airfoils)
 
     # ------------------------------------------------------------------ layout
     # The three columns have fixed sizes: the window is split once, and nothing a
@@ -1427,6 +1615,32 @@ class AircraftDesigner(ctk.CTk):
             if sys.platform == "win32":
                 self.after(0, lambda: self.state("zoomed"))
 
+    @staticmethod
+    def _surface(w):
+        """(light, dark) colour of the surface a widget shows: its own fg colour, or
+        for a transparent widget that of the nearest parent with one."""
+        while w is not None:
+            if isinstance(w, LiteFrame):
+                return w.cget("bg")
+            if isinstance(w, (ctk.CTk, ctk.CTkBaseClass, ctk.CTkScrollableFrame)):
+                c = w.cget("fg_color")
+                if c != "transparent":
+                    return c
+            # a scrollable frame's own master is its internal canvas
+            outer = getattr(w, "_parent_frame", None)
+            w = outer.master if isinstance(w, ctk.CTkScrollableFrame) and outer else w.master
+        return CARD
+
+    def _static_label(self, master, text, font, fg=None, **kw):
+        """A label that never changes: one plain Tk widget (not CTkLabel's three
+        native windows), with the same 28 px height, colours and scaling."""
+        return ScaledLabel(master, text=text, font=font, fg=fg or text_fg(),
+                           bg=self._surface(master), min_height=28, **kw)
+
+    def _separator(self, master):
+        """1 px divider line (as a CTkFrame of height 1, but one plain Tk widget)."""
+        return LiteFrame(master, bg=NAV_SEL, height=1, ctk_pads=True)
+
     def _build_layout(self):
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
@@ -1439,14 +1653,17 @@ class AircraftDesigner(ctk.CTk):
         sb.grid(row=0, column=0, rowspan=2, sticky="nsw")
         sb.grid_propagate(False)
         sb.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(sb, text="✈  " + APP_NAME, font=self.f_big).grid(
+        # The sidebar is always on screen, and on Windows every widget is a native
+        # window that has to be repainted after a restore or resize: static texts,
+        # dividers and layout frames are single plain Tk widgets, not CTk widgets.
+        self._static_label(sb, "✈  " + APP_NAME, self.f_big).grid(
             row=0, column=0, padx=18, pady=(22, 0), sticky="w")
-        ctk.CTkLabel(sb, text="Parametric aircraft for CAD", font=self.f_small,
-                     text_color=MUTED).grid(row=1, column=0, padx=18, pady=(0, 18), sticky="w")
+        self._static_label(sb, "Parametric aircraft for CAD", self.f_small, MUTED).grid(
+            row=1, column=0, padx=18, pady=(0, 18), sticky="w")
         self.nav, self.badges = {}, {}
         for i, (key, title) in enumerate(PAGES):
             if key == "constraints":
-                ctk.CTkFrame(sb, height=1, fg_color=NAV_SEL).grid(
+                self._separator(sb).grid(
                     row=10 + i * 2 - 1, column=0, sticky="ew", padx=16, pady=8)
             b = ctk.CTkButton(sb, text=title, anchor="w", height=38, corner_radius=8,
                               font=self.f_body, fg_color="transparent",
@@ -1457,13 +1674,20 @@ class AircraftDesigner(ctk.CTk):
                                  fg_color=ERR, text_color="white", font=self.f_tiny)
             self.nav[key], self.badges[key] = b, badge
 
-        ctk.CTkFrame(sb, height=1, fg_color=NAV_SEL).grid(
-            row=26, column=0, sticky="ew", padx=16, pady=(10, 6))
-        ctk.CTkLabel(sb, text="CAD software", font=self.f_small, text_color=MUTED).grid(
+        # pythonFoil (separate tool): its saved .dat files become the airfoil
+        self._separator(sb).grid(row=23, column=0, sticky="ew", padx=16, pady=(10, 6))
+        self._static_label(sb, "Airfoil design", self.f_small, MUTED).grid(
+            row=24, column=0, padx=18, sticky="w")
+        ctk.CTkButton(sb, text="Airfoil Designer", image=airfoil_icon(), compound="left",
+                      height=34, font=self.f_body, command=self.open_airfoil_tool).grid(
+            row=25, column=0, sticky="ew", padx=14, pady=(2, 2))
+
+        self._separator(sb).grid(row=26, column=0, sticky="ew", padx=16, pady=(10, 6))
+        self._static_label(sb, "CAD software", self.f_small, MUTED).grid(
             row=27, column=0, padx=18, sticky="w")
         self.cad_switch(sb).grid(row=28, column=0, padx=14, pady=(2, 6), sticky="ew")
         sb.grid_rowconfigure(30, weight=1)
-        files = ctk.CTkFrame(sb, fg_color="transparent")
+        files = LiteFrame(sb, bg=self._surface(sb), ctk_pads=True)
         files.grid(row=31, column=0, sticky="ew", padx=10)
         files.grid_columnconfigure((0, 1), weight=1)
         ctk.CTkButton(files, text="Open…", height=30, command=self.open_dialog).grid(
@@ -1477,13 +1701,13 @@ class AircraftDesigner(ctk.CTk):
                       border_width=1, text_color=("gray10", "gray90"),
                       command=self.reset_all).grid(row=1, column=1, sticky="ew", padx=(3, 0), pady=3)
 
-        ctk.CTkLabel(sb, text="Appearance", font=self.f_small, text_color=MUTED).grid(
+        self._static_label(sb, "Appearance", self.f_small, MUTED).grid(
             row=32, column=0, padx=18, pady=(14, 0), sticky="w")
         self.mode_menu = ctk.CTkSegmentedButton(sb, values=list(APPEARANCES),
                                                 command=self.set_mode)
         self.mode_menu.set(ctk.get_appearance_mode())
         self.mode_menu.grid(row=33, column=0, padx=14, pady=(2, 6), sticky="ew")
-        ctk.CTkLabel(sb, text="UI scale", font=self.f_small, text_color=MUTED).grid(
+        self._static_label(sb, "UI scale", self.f_small, MUTED).grid(
             row=34, column=0, padx=18, sticky="w")
         scale = ctk.CTkOptionMenu(sb, values=["90%", "100%", "110%", "125%"], height=28,
                                   command=lambda s: ctk.set_widget_scaling(int(s[:-1]) / 100))
@@ -1491,18 +1715,20 @@ class AircraftDesigner(ctk.CTk):
         scale.grid(row=35, column=0, padx=14, pady=(2, 18), sticky="ew")
 
         # main area ------------------------------------------------------------
-        main = ctk.CTkFrame(self, fg_color="transparent", width=600, height=400)
+        # layout containers that only hold other widgets are plain frames: a
+        # transparent CTkFrame adds a canvas that is redrawn whenever its size changes
+        # - for these, on every step of a window resize
+        main = LiteFrame(self, bg=self._surface(self), width=600, height=400, ctk_pads=True)
         main.grid(row=0, column=1, sticky="nsew", padx=(16, 8), pady=(14, 4))
         main.grid_propagate(False)          # takes the space left over, never its content's
         main.grid_columnconfigure(0, weight=1)
         main.grid_rowconfigure(1, weight=1)
-        head = ctk.CTkFrame(main, fg_color="transparent")
+        head = LiteFrame(main, bg=self._surface(main), ctk_pads=True)
         head.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         head.grid_columnconfigure(0, weight=1)
-        self.page_title = ctk.CTkLabel(head, text="", font=self.f_title, anchor="w")
+        self.page_title = self._static_label(head, "", self.f_title, anchor="w")
         self.page_title.grid(row=0, column=0, sticky="w")
-        self.page_sub = ctk.CTkLabel(head, text="", font=self.f_small, text_color=MUTED,
-                                     anchor="w")
+        self.page_sub = self._static_label(head, "", self.f_small, MUTED, anchor="w")
         self.page_sub.grid(row=1, column=0, sticky="w")
         self.search = ctk.CTkEntry(head, width=210, placeholder_text="Filter parameters…")
         self.search.bind("<KeyRelease>", lambda _: self.apply_filter())
@@ -1522,7 +1748,8 @@ class AircraftDesigner(ctk.CTk):
         self.page_host.bind("<Configure>", self._on_host_resize, add="+")
 
         # right panel ----------------------------------------------------------
-        right = ctk.CTkFrame(self, fg_color="transparent", width=self.RIGHT_W, height=400)
+        right = LiteFrame(self, bg=self._surface(self), width=self.RIGHT_W, height=400,
+                          ctk_pads=True)
         right.grid(row=0, column=2, sticky="nsew", padx=(8, 16), pady=(14, 4))
         right.grid_propagate(False)         # fixed width, whatever the content
         right.grid_columnconfigure(0, weight=1)
@@ -1557,17 +1784,18 @@ class AircraftDesigner(ctk.CTk):
         # status bar -------------------------------------------------------------
         # placed (not gridded) inside a fixed-height strip, so a long message can
         # never widen the columns above it
-        bar = ctk.CTkFrame(self, fg_color="transparent", height=24)
+        bar = LiteFrame(self, bg=self._surface(self), height=24, ctk_pads=True)
         bar.grid(row=1, column=1, columnspan=2, sticky="ew", padx=18, pady=(0, 6))
-        self.statusbar = ctk.CTkLabel(bar, text="", anchor="w", font=self.f_small,
-                                      text_color=MUTED, height=22)
+        self.statusbar = ScaledLabel(bar, text="", anchor="w", font=self.f_small, fg=MUTED,
+                                     bg=self._surface(bar), min_height=22)
         self.statusbar.place(x=0, rely=0.5, anchor="w")
 
     def _build_preview(self, tab):
-        bar = ctk.CTkFrame(tab, fg_color="transparent")
+        bar = LiteFrame(tab, bg=self._surface(tab), ctk_pads=True)
         bar.pack(fill="x")
-        self.preview_caption = ctk.CTkLabel(bar, text="Current configuration",
-                                            font=self.f_small, text_color=MUTED, anchor="w")
+        self.preview_caption = ScaledLabel(bar, text="Current configuration",
+                                           font=self.f_small, fg=MUTED, bg=self._surface(bar),
+                                           anchor="w", min_height=28)
         self.preview_caption.pack(side="left", padx=4)
         self.preview_back = ctk.CTkButton(bar, text="Show current", width=96, height=24,
                                           font=self.f_tiny, command=self.clear_design_preview)
@@ -1638,15 +1866,16 @@ class AircraftDesigner(ctk.CTk):
         metrics = ["Wing area", "Wing MAC", "Root / tip chord", "Aircraft length",
                    "Aircraft height", "Tail arm", "Stabiliser area S_h", "Fin area S_v",
                    "Vh / Vv achieved", "Wing root room", "Tail root room", "Wing-tail gap"]
+        # the card texts are single plain Tk labels (one native window each instead
+        # of a CTkLabel's three): showing the tab maps and paints every one of them
         for i, m in enumerate(metrics):
             c = ctk.CTkFrame(frame, fg_color=CARD, corner_radius=10)
             c.grid(row=i // 2, column=i % 2, sticky="ew", padx=4, pady=4)
-            ctk.CTkLabel(c, text=m, font=self.f_tiny, text_color=MUTED).pack(
-                anchor="w", padx=10, pady=(6, 0))
-            v = ctk.CTkLabel(c, text="–", font=self.f_head)
+            self._static_label(c, m, self.f_tiny, MUTED).pack(anchor="w", padx=10, pady=(6, 0))
+            v = self._static_label(c, "–", self.f_head)
             v.pack(anchor="w", padx=10, pady=(0, 6))
             self.metric_labels[m] = v
-        ctk.CTkLabel(frame, text="All derived values", font=self.f_label).grid(
+        self._static_label(frame, "All derived values", self.f_label).grid(
             row=10, column=0, columnspan=2, sticky="w", padx=6, pady=(12, 2))
         self.derived_box = ctk.CTkTextbox(frame, height=520, font=self.f_mono, wrap="none")
         self.derived_box.grid(row=11, column=0, columnspan=2, sticky="ew", padx=4)
@@ -1699,8 +1928,8 @@ class AircraftDesigner(ctk.CTk):
         for k in (prev, key):
             if k in self.nav:
                 self.nav[k].configure(fg_color=NAV_SEL if k == key else "transparent")
-        self.page_title.configure(text=dict(PAGES)[key])
-        self.page_sub.configure(text=PAGE_SUBTITLES[key])
+        self.page_title.style(text=dict(PAGES)[key])
+        self.page_sub.style(text=PAGE_SUBTITLES[key])
         is_param = key in PARAM_PAGES
         if is_param != (prev in PARAM_PAGES) or prev is None:
             for w in (self.search, self.reset_page_btn):
@@ -1759,6 +1988,9 @@ class AircraftDesigner(ctk.CTk):
             self._apply_row_flags()
         elif key == "build":
             self._update_build_buttons(force=True)
+        elif key == "constraints":
+            # fill in the results now (while idle), not on the first visit
+            self._update_constraints_page()
 
     def _repark(self, key):
         """After a page was pre-built in the background: lay it out at the current
@@ -2390,18 +2622,29 @@ class AircraftDesigner(ctk.CTk):
         if not hasattr(self, "sw_build_btn"):
             return
         running = self.sweep_thread is not None and self.sweep_thread.is_alive()
-        busy = self.proc is not None and self.proc.poll() is None
+        kind = self._running_kind()
         has_valid = any(d.ok for d in self.sweep_designs) and not running
-        self.sw_export_btn.configure(state="normal" if has_valid else "disabled")
-        btn_fg = ctk.ThemeManager.theme["CTkButton"]["fg_color"]
-        ok = has_valid and not busy
-        self.sw_build_btn.configure(state="normal" if ok else "disabled",
-                                    fg_color=btn_fg if ok else DISABLED)
-        self.sw_load_btn.configure(state="normal" if self.tree.selection() and not running
-                                   else "disabled")
+        can_load = bool(self.tree.selection()) and not running
         stale = (self.sweep_base_key is not None and self.raw is not None
+                 and bool(self.sweep_designs)
                  and json.dumps(S.base_of(self.raw), sort_keys=True) != self.sweep_base_key)
-        if stale and self.sweep_designs:
+        # CTkButton.configure redraws the button even when nothing changed, and
+        # this runs after every analysis while the page is shown: only restyle
+        # the buttons when their state really changed
+        state = (id(self.sw_build_btn), has_valid, kind, self.cad, can_load, stale)
+        if state == getattr(self, "_sweep_btn_state", None):
+            return
+        self._sweep_btn_state = state
+        self.sw_export_btn.configure(state="normal" if has_valid else "disabled")
+        stop = kind == "sweep"
+        self._style_run_button(
+            self.sw_build_btn, "■  Stop building" if stop
+            else f"Build valid designs in {A.cad_label(self.cad)}…",
+            has_valid and kind is None, stop)
+        if not stop:
+            self.sw_build_btn.configure(command=self.build_designs)
+        self.sw_load_btn.configure(state="normal" if can_load else "disabled")
+        if stale:
             self.sw_stale.configure(text="⚠  Parameters have changed since these designs were "
                                          "generated. Export and build use the parameters of "
                                          "the generation - press 'Generate designs' to update.")
@@ -2464,7 +2707,7 @@ class AircraftDesigner(ctk.CTk):
                            f"{'s' * (n > 1)} (see Checks)", ERR, False)
         if caption != self._caption_state:
             self._caption_state = caption
-            self.preview_caption.configure(text=caption[0], text_color=caption[1])
+            self.preview_caption.style(text=caption[0], fg=caption[1])
             if caption[2]:
                 self.preview_back.pack(side="right", padx=4)
             else:
@@ -2574,7 +2817,7 @@ class AircraftDesigner(ctk.CTk):
         self.cad_note = ctk.CTkLabel(c1, text="", font=self.f_small, text_color=MUTED,
                                      anchor="w", justify="left", wraplength=560)
         self.cad_note.grid(row=2, column=0, columnspan=3, sticky="w", padx=16)
-        self.new_part_var = tk.BooleanVar(value=False)
+        self.new_part_var = tk.BooleanVar(value=True)
         self.new_part_switch = ctk.CTkSwitch(
             c1, text=NEW_PART_TEXT[self.cad], variable=self.new_part_var, font=self.f_body)
         self.new_part_switch.grid(row=3, column=0, columnspan=3, sticky="w", padx=16, pady=6)
@@ -2747,6 +2990,117 @@ class AircraftDesigner(ctk.CTk):
             self._reset(list(self.file_values))
             self.flash("All parameters reset to the file values.", "info")
 
+    # ---------------------------------------------------------------- airfoils
+    # pythonFoil is a separate program. It is started with the Airfoils/ folder as
+    # its working folder (its Save / Open dialogs start there); every .dat file it
+    # then saves there is checked and assigned to the wing (or the tail, when it
+    # was opened from the Tail page). Nothing else is exchanged between the tools.
+    def open_airfoil_tool(self):
+        if self.pf_proc is not None and self.pf_proc.running():
+            AF.bring_to_front()
+            self.flash(f"pythonFoil is already open - save the airfoil with 'Save .dat…' into "
+                       f"{AIRFOIL_DIR_NAME}/ to use it for the {self.pf_target}.", "info")
+            return
+        root = AF.find_pythonfoil(load_settings().get("pythonfoil_dir"))
+        if root is None:
+            if not messagebox.askokcancel(
+                    APP_NAME, "pythonFoil was not found next to the Aircraft Designer.\n\n"
+                              "Select the pythonFoil folder (the one that contains the 'app' "
+                              "and 'src' folders)?"):
+                return
+            folder = filedialog.askdirectory(title="Select the pythonFoil folder",
+                                             initialdir=HERE)
+            if not folder:
+                return
+            if not AF.is_pythonfoil_dir(folder):
+                messagebox.showerror(APP_NAME, f"{folder} is not a pythonFoil folder "
+                                               "(app/main.py and src/pythonfoil are missing).")
+                return
+            root = os.path.normpath(folder)
+            save_settings(pythonfoil_dir=root)
+        sec = "tail" if self.current == "tail" else "wing"
+        start = AF.start_argument(self.get_value(sec, "airfoil_file"), self.get_value(sec, "naca"))
+        try:
+            self.pf_proc = AF.launch_pythonfoil(root, start)
+        except (OSError, RuntimeError) as exc:
+            messagebox.showerror(APP_NAME, f"pythonFoil could not be started:\n\n{exc}")
+            return
+        self.pf_target = sec
+        self._af_seen, self._af_pending = AF.snapshot(), {}
+        self._af_text_seen = AF.snapshot(AF.PYTHONFOIL_TEXT_EXT)
+        self.flash(f"pythonFoil opened for the {sec} airfoil. Save it with 'Save .dat…' "
+                   f"(in {AIRFOIL_DIR_NAME}/) and it is used for the {sec} automatically.", "info")
+        self.after(3000, self._check_airfoil_tool)
+        self._raise_airfoil_tool(time.monotonic() + 20.0)
+
+    def _raise_airfoil_tool(self, deadline):
+        """Bring pythonFoil's window to the front as soon as it is shown."""
+        proc = self.pf_proc
+        if proc is None or not proc.running() or AF.bring_to_front():
+            return
+        if time.monotonic() < deadline:
+            self.after(250, self._raise_airfoil_tool, deadline)
+
+    def _check_airfoil_tool(self):
+        """Report a pythonFoil that stopped right after starting (e.g. no PyQt5)."""
+        proc = self.pf_proc
+        error = proc.failure() if proc is not None else None
+        if error:
+            self.pf_proc = None
+            messagebox.showerror(
+                APP_NAME, "pythonFoil stopped with an error:\n\n" + error +
+                "\n\nIf packages are missing, run run_pythonFoil.bat in the pythonFoil "
+                "folder once - it installs them.")
+
+    def _watch_airfoils(self):
+        """Keep the airfoil drop-downs in step with the Airfoils/ folder and
+        assign airfoils that pythonFoil has saved there."""
+        try:
+            names = AF.list_airfoils()
+            if names != self.airfoil_list:
+                self.airfoil_list = names
+                for row in self.rows.values():
+                    row.set_choices(names)
+            if self.pf_proc is not None:               # pythonFoil was started from here
+                snap = AF.snapshot()
+                for path, sig in snap.items():
+                    if self._af_seen.get(path) == sig:
+                        continue
+                    if self._af_pending.get(path) != sig:  # new or still being written:
+                        self._af_pending[path] = sig       # wait until it stops changing
+                        continue
+                    del self._af_pending[path]
+                    self._af_seen[path] = sig
+                    self._assign_airfoil(path)
+                self._af_seen = {p: s for p, s in self._af_seen.items() if p in snap}
+                # pythonFoil's plain "Save..." writes JavaFoil .txt - say so
+                texts = AF.snapshot(AF.PYTHONFOIL_TEXT_EXT)
+                new = [p for p, s in texts.items() if self._af_text_seen.get(p) != s]
+                self._af_text_seen = texts
+                if new:
+                    self.flash(f"{os.path.basename(new[-1])} was saved as text - use "
+                               "'Save .dat…' in pythonFoil to use the airfoil here.", "warn")
+        except Exception as exc:                        # never stop the watcher
+            self.flash(f"Airfoil folder check failed: {exc}", "warn")
+        self.after(AIRFOIL_WATCH_MS, self._watch_airfoils)
+
+    def _assign_airfoil(self, path):
+        """Use a newly saved library airfoil for the component pythonFoil was opened for."""
+        sec, name = self.pf_target, os.path.basename(path)
+        try:
+            af = AF.check_file(path)
+        except ValueError as exc:
+            self.flash(f"{name} from pythonFoil cannot be used for the {sec}: {exc}", "warn")
+            return
+        value = portable_airfoil(path)
+        self.set_value(sec, "airfoil_file", value)
+        row = self.rows.get((sec, "airfoil_file"))
+        if row is not None:
+            row.show_value(value)
+        self.preview_design = None
+        self.schedule_analysis()          # also when the same file was saved again
+        self.flash(f"Airfoil {name} assigned to the {sec} ({AF.describe(af)}).", "ok")
+
     def relevant(self, sec, name):
         v = lambda s, n: self.raw[s][n]["value"]
         if sec == "tail":
@@ -2900,18 +3254,39 @@ class AircraftDesigner(ctk.CTk):
             else:
                 row.set_issue("ok")
 
+    def _running_kind(self):
+        """'single' or 'sweep' while a CAD build runs, else None."""
+        if self.proc is None or self.proc.poll() is not None or self.run_target is None:
+            return None
+        return self.run_target[2]
+
+    def _style_run_button(self, b, text, enabled, stop):
+        """A build button: normal, greyed out, or (while its build runs) Stop."""
+        theme = ctk.ThemeManager.theme["CTkButton"]
+        if stop:
+            b.configure(text=text, state="normal", fg_color=ERR, hover_color=STOP_HOVER,
+                        command=self.stop_build)
+        else:
+            b.configure(text=text, state="normal" if enabled else "disabled",
+                        fg_color=theme["fg_color"] if enabled else DISABLED,
+                        hover_color=theme["hover_color"])
+
     def _update_build_buttons(self, force=False):
-        can_build = not self.issues and (self.proc is None or self.proc.poll() is not None)
+        kind = self._running_kind()
+        can_build = not self.issues and kind is None
         btn = getattr(self, "build_btn", None)
-        state = (can_build, id(btn))
+        state = (can_build, kind, id(btn), self.cad)
         if state == getattr(self, "_build_state", None) and not force:
             return
         self._build_state = state
-        btn_fg = ctk.ThemeManager.theme["CTkButton"]["fg_color"]
-        for b in (self.quick_build, btn):
+        stop = kind == "single"
+        label = A.cad_label(self.cad)
+        for b, text, stop_text in ((self.quick_build, "Build ▸", "■ Stop"),
+                                   (btn, f"Build aircraft in {label}", "■  Stop build")):
             if b is not None and b.winfo_exists():
-                b.configure(state="normal" if can_build else "disabled",
-                            fg_color=btn_fg if can_build else DISABLED)
+                self._style_run_button(b, stop_text if stop else text, can_build, stop)
+                if not stop:
+                    b.configure(command=self.build)
 
     def update_badges(self):
         issues = self.issues
@@ -2962,47 +3337,107 @@ class AircraftDesigner(ctk.CTk):
         if sig == self._checks_sig or self.tabs.get() != "Checks":
             return
         self._checks_sig = sig
-        for w in self.checks_frame.winfo_children():
-            w.destroy()
+        # The widgets are kept and reused: an analysis usually changes a number or
+        # two in the texts, and destroying and re-creating every card (hundreds of
+        # native windows) for that froze the tab. Unused widgets are only hidden.
+        ck = self._checks_pool()
+        pages = dict(PAGES)
         r = 0
         if not issues:
-            ctk.CTkLabel(self.checks_frame, text="✓  No problems found", font=self.f_head,
-                         text_color=OK).grid(row=r, column=0, sticky="w", pady=(6, 2))
-            r += 1
-            ctk.CTkLabel(self.checks_frame, text=f"Every parameter is within its limits and all "
-                                                 f"{len(self.results)} cross-component rules hold.",
-                         font=self.f_small, text_color=MUTED, wraplength=400,
-                         justify="left").grid(row=r, column=0, sticky="w")
-            r += 1
-        for it in issues:
-            color = ERR if it["level"] == "error" else WARN
-            f = ctk.CTkFrame(self.checks_frame, fg_color=CARD, corner_radius=8)
-            f.grid(row=r, column=0, sticky="ew", pady=3)
-            f.grid_columnconfigure(1, weight=1)
-            # height=1: the strip stretches over the text rows instead of forcing
-            # them to the frame's 200 px default height
-            ctk.CTkFrame(f, width=4, height=1, fg_color=color, corner_radius=2).grid(
-                row=0, column=0, rowspan=3, sticky="ns", padx=(6, 8), pady=6)
-            pages = dict(PAGES)
+            self._show(ck["ok"], r, pady=(6, 2))
+            ck["summary"].configure(text=f"Every parameter is within its limits and all "
+                                         f"{len(self.results)} cross-component rules hold.")
+            self._show(ck["summary"], r + 1)
+            r += 2
+        else:
+            self._hide(ck["ok"], ck["summary"])
+        for i, it in enumerate(issues):
+            if i == len(ck["cards"]):
+                ck["cards"].append(self._new_check_card())
+            card = ck["cards"][i]
             where = ", ".join(sorted(pages[s] for s in it["sections"] if s in pages))
-            ctk.CTkLabel(f, text=it["text"], font=self.f_small, wraplength=380,
-                         justify="left", anchor="w").grid(row=0, column=1, sticky="w", pady=(6, 0))
-            ctk.CTkLabel(f, text=("Error" if it["level"] == "error" else "Constraint")
-                         + (f"  ·  {where}" if where else ""), font=self.f_tiny,
-                         text_color=MUTED, anchor="w").grid(row=1, column=1, sticky="w",
-                                                            pady=(0, 0 if it["params"] else 6))
-            if it["params"]:
-                adjust = ", ".join(f"{param_label(s, n)} ({pages.get(s, s)})"
-                                   for s, n in it["params"])
-                ctk.CTkLabel(f, text=f"Adjust: {adjust}", font=self.f_tiny, text_color=MUTED,
-                             wraplength=380, justify="left", anchor="w").grid(
-                    row=2, column=1, sticky="w", pady=(0, 6))
+            adjust = (", ".join(f"{param_label(s, n)} ({pages.get(s, s)})"
+                                for s, n in it["params"]) if it["params"] else "")
+            state = (it["level"], it["text"], where, adjust)
+            if card["state"] != state:
+                level, text = it["level"], it["text"]
+                old = card["state"] or (None, None, None, None)
+                if level != old[0]:
+                    card["strip"].configure(fg_color=ERR if level == "error" else WARN)
+                if text != old[1]:
+                    card["text"].configure(text=text)
+                if (level, where) != (old[0], old[2]):
+                    card["meta"].configure(text=("Error" if level == "error" else "Constraint")
+                                           + (f"  ·  {where}" if where else ""))
+                if bool(adjust) != bool(old[3]) or old[0] is None:
+                    card["meta"].grid(pady=(0, 0 if adjust else 6))
+                if adjust:
+                    if adjust != old[3]:
+                        card["adjust"].configure(text=f"Adjust: {adjust}")
+                    card["adjust"].grid()
+                else:
+                    card["adjust"].grid_remove()
+                card["state"] = state
+            self._show(card["frame"], r, pady=3, sticky="ew")
             r += 1
-        for n in self.notes:
-            ctk.CTkLabel(self.checks_frame, text=f"ⓘ  {n}", font=self.f_small,
-                         text_color=WARN, wraplength=400, justify="left").grid(
-                row=r, column=0, sticky="w", pady=2)
+        for card in ck["cards"][len(issues):]:
+            self._hide(card["frame"])
+        for i, n in enumerate(self.notes):
+            if i == len(ck["notes"]):
+                ck["notes"].append(ctk.CTkLabel(self.checks_frame, text="", font=self.f_small,
+                                                text_color=WARN, wraplength=400,
+                                                justify="left"))
+            label = ck["notes"][i]
+            if label.cget("text") != f"ⓘ  {n}":
+                label.configure(text=f"ⓘ  {n}")
+            self._show(label, r, pady=2)
             r += 1
+        self._hide(*ck["notes"][len(self.notes):])
+
+    @staticmethod
+    def _show(w, row, pady=0, sticky="w"):
+        """grid `w` at `row` of its parent, unless it is already shown there."""
+        if getattr(w, "_ck_row", None) != row or not w.winfo_manager():
+            w._ck_row = row
+            w.grid(row=row, column=0, sticky=sticky, pady=pady)
+
+    @staticmethod
+    def _hide(*widgets):
+        for w in widgets:
+            if w.winfo_manager():
+                w.grid_remove()
+                w._ck_row = None
+
+    def _checks_pool(self):
+        """The reusable widgets of the Checks tab (created on first use)."""
+        ck = getattr(self, "_ck", None)
+        if ck is None:
+            ck = self._ck = {
+                "ok": ctk.CTkLabel(self.checks_frame, text="✓  No problems found",
+                                   font=self.f_head, text_color=OK),
+                "summary": ctk.CTkLabel(self.checks_frame, text="", font=self.f_small,
+                                        text_color=MUTED, wraplength=400, justify="left"),
+                "cards": [], "notes": []}
+        return ck
+
+    def _new_check_card(self):
+        f = ctk.CTkFrame(self.checks_frame, fg_color=CARD, corner_radius=8)
+        f.grid_columnconfigure(1, weight=1)
+        # height=1: the strip stretches over the text rows instead of forcing
+        # them to the frame's 200 px default height
+        strip = ctk.CTkFrame(f, width=4, height=1, fg_color=ERR, corner_radius=2)
+        strip.grid(row=0, column=0, rowspan=3, sticky="ns", padx=(6, 8), pady=6)
+        text = ctk.CTkLabel(f, text="", font=self.f_small, wraplength=380, justify="left",
+                            anchor="w")
+        text.grid(row=0, column=1, sticky="w", pady=(6, 0))
+        meta = ctk.CTkLabel(f, text="", font=self.f_tiny, text_color=MUTED, anchor="w")
+        meta.grid(row=1, column=1, sticky="w", pady=(0, 6))
+        adjust = ctk.CTkLabel(f, text="", font=self.f_tiny, text_color=MUTED, wraplength=380,
+                              justify="left", anchor="w")
+        adjust.grid(row=2, column=1, sticky="w", pady=(0, 6))
+        adjust.grid_remove()
+        return {"frame": f, "strip": strip, "text": text, "meta": meta, "adjust": adjust,
+                "state": None}
 
     def _update_constraints_page(self):
         values = {c["name"]: (v, ok) for c, v, ok, _ in self.results}
@@ -3026,22 +3461,22 @@ class AircraftDesigner(ctk.CTk):
         self._data_ac = ac
         d = ac.derived
         m = self.metric_labels
-        m["Wing area"].configure(text=f"{d['wing_area_mm2'] / 1e6:.4f} m²")
-        m["Wing MAC"].configure(text=f"{d['wing_mac_mm']:.1f} mm")
-        m["Root / tip chord"].configure(text=f"{d['wing_root_chord_mm']:.0f} / "
-                                             f"{d['wing_tip_chord_mm']:.0f} mm")
-        m["Aircraft length"].configure(text=f"{d['aircraft_length_mm']:.0f} mm")
-        m["Aircraft height"].configure(text=f"{d['aircraft_height_mm']:.0f} mm")
-        m["Tail arm"].configure(text=f"{d['tail_arm_mm']:.0f} mm  "
-                                     f"({d['tail_arm_mm'] / d['wing_mac_mm']:.2f} MAC)")
-        m["Stabiliser area S_h"].configure(text=f"{d['tail_s_h_mm2'] / 1e6:.4f} m²")
-        m["Fin area S_v"].configure(text=f"{d['tail_s_v_mm2'] / 1e6:.4f} m²")
-        m["Vh / Vv achieved"].configure(text=f"{d['tail_vh_effective']:.3f} / "
-                                             f"{d['tail_vv_effective']:.4f}")
+        m["Wing area"].style(text=f"{d['wing_area_mm2'] / 1e6:.4f} m²")
+        m["Wing MAC"].style(text=f"{d['wing_mac_mm']:.1f} mm")
+        m["Root / tip chord"].style(text=f"{d['wing_root_chord_mm']:.0f} / "
+                                         f"{d['wing_tip_chord_mm']:.0f} mm")
+        m["Aircraft length"].style(text=f"{d['aircraft_length_mm']:.0f} mm")
+        m["Aircraft height"].style(text=f"{d['aircraft_height_mm']:.0f} mm")
+        m["Tail arm"].style(text=f"{d['tail_arm_mm']:.0f} mm  "
+                                 f"({d['tail_arm_mm'] / d['wing_mac_mm']:.2f} MAC)")
+        m["Stabiliser area S_h"].style(text=f"{d['tail_s_h_mm2'] / 1e6:.4f} m²")
+        m["Fin area S_v"].style(text=f"{d['tail_s_v_mm2'] / 1e6:.4f} m²")
+        m["Vh / Vv achieved"].style(text=f"{d['tail_vh_effective']:.3f} / "
+                                         f"{d['tail_vv_effective']:.4f}")
         for key, label in (("wing_root_fit_mm", "Wing root room"),
                            ("tail_root_fit_mm", "Tail root room"),
                            ("wing_tail_gap_mm", "Wing-tail gap")):
-            m[label].configure(text=f"{d[key]:.1f} mm", text_color=OK if d[key] >= 0 else ERR)
+            m[label].style(text=f"{d[key]:.1f} mm", fg=OK if d[key] >= 0 else ERR)
         text = "\n".join(f"{k:30s}{v:14.3f}" for k, v in d.items())
         if text != self._data_text:
             self._data_text = text
@@ -3239,11 +3674,10 @@ class AircraftDesigner(ctk.CTk):
 
     def _update_cad_widgets(self):
         label, ext = A.CAD_SYSTEMS[self.cad]
-        for name, text in (("build_btn", f"Build aircraft in {label}"),
-                           ("sw_build_btn", f"Build valid designs in {label}…")):
-            w = getattr(self, name, None)
-            if w is not None and w.winfo_exists():
-                w.configure(text=text)
+        self._update_build_buttons(force=True)              # button labels name the CAD
+        sw = getattr(self, "sw_build_btn", None)
+        if sw is not None and sw.winfo_exists():
+            self._update_sweep_buttons()
         entry = getattr(self, "save_part_entry", None)
         if entry is not None and entry.winfo_exists():
             entry.configure(placeholder_text=f"optional {ext} path")
@@ -3325,6 +3759,7 @@ class AircraftDesigner(ctk.CTk):
                                      stderr=subprocess.STDOUT, text=True, bufsize=1,
                                      creationflags=flags)
         self.run_target = (log, progress, kind)
+        self.stopping, self.run_started = False, time.monotonic()
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
         if kind == "sweep":
             progress.configure(mode="determinate")
@@ -3333,8 +3768,35 @@ class AircraftDesigner(ctk.CTk):
             progress.configure(mode="indeterminate")
             progress.start()
         self.update_views()
+        if kind == "sweep":
+            self._update_sweep_buttons()
         self.flash(message, "info")
         self.after(100, self._poll_log)
+
+    def stop_build(self):
+        """Stop the running build: ends the build script (and its child
+        processes). SolidWorks / CATIA stay open with whatever was built so far."""
+        proc = self.proc
+        if proc is None or proc.poll() is not None or self.stopping:
+            return
+        if time.monotonic() - self.run_started < 1.0:       # second click of a double-click
+            return
+        self.stopping = True
+        log = self.run_target[0]
+        if log.winfo_exists():
+            log.insert("end", "\n■ Stopping the build…\n")
+            log.see("end")
+        try:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                               capture_output=True, timeout=15,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            if proc.poll() is None:
+                proc.kill()
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.flash(f"Could not stop the build: {exc}", "warn")
+            return
+        self.flash("Stopping the build…", "info")
 
     def _reader(self, proc):
         for line in proc.stdout:
@@ -3362,12 +3824,18 @@ class AircraftDesigner(ctk.CTk):
         if not done:
             self.after(100, self._poll_log)
             return
-        ok = self.proc.returncode == 0
+        ok = self.proc.returncode == 0 and not self.stopping
         if progress.winfo_exists():
             progress.stop()
             progress.configure(mode="determinate")
             progress.set(1 if ok else 0)
-        if kind == "sweep":
+        if self.stopping:
+            if log.winfo_exists():
+                log.insert("end", f"■ Build stopped. {A.cad_label(self.run_cad)} keeps what "
+                                  "was built up to this point; the part was not saved.\n")
+                log.see("end")
+            self.flash("Build stopped.", "warn")
+        elif kind == "sweep":
             self.flash(f"All designs built in {A.cad_label(self.run_cad)}." if ok else
                        "Some designs could not be built - see the build log.",
                        "ok" if ok else "warn")
@@ -3375,15 +3843,17 @@ class AircraftDesigner(ctk.CTk):
             self.flash(f"Aircraft built in {A.cad_label(self.run_cad)}." if ok
                        else f"Build failed (exit code {self.proc.returncode}) - see the log.",
                        "ok" if ok else "warn")
+        self.stopping = False
         self.update_views()
+        self._update_sweep_buttons()
 
     # ---------------------------------------------------------------- status bar
     def flash(self, text, kind="info"):
         color = {"ok": OK, "warn": WARN, "info": MUTED}.get(kind, MUTED)
-        self.statusbar.configure(text=text, text_color=color)
+        self.statusbar.style(text=text, fg=color)
         if self.flash_job is not None:
             self.after_cancel(self.flash_job)
-        self.flash_job = self.after(7000, lambda: self.statusbar.configure(text=""))
+        self.flash_job = self.after(7000, lambda: self.statusbar.style(text=""))
 
 
 SCRIPTS = {"aircraft_sw": "aircraft_sw", "aircraft_sweep": "aircraft_sweep"}

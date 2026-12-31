@@ -68,7 +68,7 @@ from dataclasses import dataclass, asdict, fields
 
 import numpy as np
 
-from paths import output_path, step_path
+from paths import output_path, resolve_airfoil, step_path
 
 
 # =============================================================================
@@ -203,29 +203,80 @@ def _finalise(name: str, upper: np.ndarray, lower: np.ndarray) -> Airfoil:
     return Airfoil(name, upper, lower, sharp)
 
 
+MULTI_ELEMENT_MARK = 999.0      # JavaFoil / pythonFoil element separator "999.9 999.9"
+MAX_FOLD = 0.005                # how far (chord fraction) a surface may step back in x
+
+
 def load_airfoil(path: str) -> Airfoil:
-    rows, name = [], os.path.splitext(os.path.basename(path))[0]
-    with open(path, "r", errors="ignore") as fh:
-        for line in fh:
-            parts = line.replace(",", " ").split()
-            if len(parts) < 2:
-                continue
-            try:
-                rows.append((float(parts[0]), float(parts[1])))
-            except ValueError:
-                continue                             # header / name line
-    arr = np.array(rows, dtype=float)
+    """Read a Selig or Lednicer .dat file. A relative path may also be given
+    from the program folder (e.g. 'Airfoils/sd7062.dat'). Raises ValueError
+    with a readable message for a missing file or unusable coordinates."""
+    full = resolve_airfoil(path)
+    name = os.path.splitext(os.path.basename(path))[0]
+    if not os.path.isfile(full):
+        raise ValueError(f"airfoil file not found: {path}")
+    rows = []
+    try:
+        with open(full, "r", errors="ignore") as fh:
+            for line in fh:
+                parts = line.replace(",", " ").split()
+                if len(parts) < 2:
+                    continue
+                try:
+                    rows.append((float(parts[0]), float(parts[1])))
+                except ValueError:
+                    continue                         # header / name line
+    except OSError as exc:
+        raise ValueError(f"cannot read airfoil file {path}: {exc.strerror or exc}") from exc
+    arr = np.array(rows, dtype=float).reshape(-1, 2)
     if len(arr) < 10:
         raise ValueError(f"Too few coordinates read from {path}")
+    if not np.isfinite(arr).all():
+        raise ValueError(f"{name}: the file contains invalid numbers (NaN or infinity).")
+    if (np.abs(arr) >= MULTI_ELEMENT_MARK).all(axis=1).any():
+        raise ValueError(f"{name}: multi-element airfoil (999.9 separator). Save a single "
+                         "element as .dat (in pythonFoil: 'Save .dat...' writes element 1).")
 
-    # Lednicer: first row holds point counts, then upper LE->TE, lower LE->TE
-    if arr[0, 0] > 1.5 and arr[0, 1] > 1.5:
-        nu, nl = int(arr[0, 0]), int(arr[0, 1])
-        up = arr[1:1 + nu]
-        lo = arr[1 + nu:1 + nu + nl]
-        return _finalise(name, up[::-1], lo)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        # Lednicer: first row holds point counts, then upper LE->TE, lower LE->TE
+        if arr[0, 0] > 1.5 and arr[0, 1] > 1.5:
+            nu, nl = int(arr[0, 0]), int(arr[0, 1])
+            up = arr[1:1 + nu]
+            lo = arr[1 + nu:1 + nu + nl]
+            if len(up) < 2 or len(lo) < 2:
+                raise ValueError(f"{name}: Lednicer point counts {nu} / {nl} do not match "
+                                 "the coordinates in the file.")
+            af = _finalise(name, up[::-1], lo)
+        else:
+            af = _split_loop(name, arr)
+    check_airfoil(af)
+    return af
 
-    return _split_loop(name, arr)
+
+def check_airfoil(af: Airfoil) -> None:
+    """The section must be one closed contour of two surfaces that are each
+    single-valued in x (the lofts and the fit checks rely on it): no deflected
+    flaps folding back, no rotated or multi-element contours, real thickness."""
+    up, lo = af.upper, af.lower
+    if len(up) < 3 or len(lo) < 3:
+        raise ValueError(f"{af.name}: each surface needs at least 3 points "
+                         f"(upper {len(up)}, lower {len(lo)}).")
+    if not (np.isfinite(up).all() and np.isfinite(lo).all()):
+        raise ValueError(f"{af.name}: the coordinates have no chord length (leading and "
+                         "trailing edge coincide).")
+    fold = max(float(np.diff(up[:, 0]).max(initial=0.0)),
+               float((-np.diff(lo[:, 0])).max(initial=0.0)))
+    if fold > MAX_FOLD:
+        raise ValueError(f"{af.name}: a surface folds back in x (by {fold:.1%} of the chord). "
+                         "Use a single-element section without a deflected flap or rotation.")
+    xs = np.linspace(0.0, 1.0, 201)[1:-1]
+    u = up[np.argsort(up[:, 0])]
+    l_ = lo[np.argsort(lo[:, 0])]
+    t = np.interp(xs, u[:, 0], u[:, 1]) - np.interp(xs, l_[:, 0], l_[:, 1])
+    if t.max() < 1e-3:
+        raise ValueError(f"{af.name}: the section has no thickness.")
+    if t.min() < -MAX_FOLD:
+        raise ValueError(f"{af.name}: the upper and lower surfaces cross each other.")
 
 
 def _split_loop(name: str, arr: np.ndarray) -> Airfoil:

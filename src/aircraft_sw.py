@@ -338,8 +338,13 @@ TAIL_ARM_NOMINAL_MAC = 3.0      # first guess for the tail arm, in wing MACs
 TAIL_ARM_MIN_MAC = 0.2          # shorter than this, the tail does not fit behind the wing
 
 
-def _airfoil(file, naca, n):
-    af = W.load_airfoil(file) if file else W.naca4(naca)
+def _airfoil(section, file, naca, n):
+    """The section's airfoil: the .dat file if one is set, else the NACA code.
+    A file that is missing or unusable is reported against <section>.airfoil_file."""
+    try:
+        af = W.load_airfoil(file) if file else W.naca4(naca)
+    except ValueError as exc:
+        raise ConfigError([f"{section}.airfoil_file: {exc}"]) from exc
     return W.resample(af, n) if n > 0 else af
 
 
@@ -382,7 +387,7 @@ def integrate(wp, fp, tp, ip) -> Aircraft:
 
     # ---- wing ----------------------------------------------------------------
     pf = W.derive_planform(wp)
-    waf = _airfoil(wp.airfoil_file, wp.naca, wp.n_points_per_surface)
+    waf = _airfoil("wing", wp.airfoil_file, wp.naca, wp.n_points_per_surface)
     secs = W.build_sections(wp, pf, waf)
     inc = math.radians(ip.wing_incidence_deg)
     ci, si, xa = math.cos(inc), math.sin(inc), 0.25 * pf.c_root
@@ -428,7 +433,7 @@ def integrate(wp, fp, tp, ip) -> Aircraft:
     )
 
     # ---- tail: x placement and sizing on the resulting arm (fixed point) ------
-    taf = _airfoil(tp.airfoil_file, tp.naca, tp.n_points_per_surface)
+    taf = _airfoil("tail", tp.airfoil_file, tp.naca, tp.n_points_per_surface)
     wref = T.WingRef(pf.area, pf.mac, pf.span)
 
     def place_tail(arm):

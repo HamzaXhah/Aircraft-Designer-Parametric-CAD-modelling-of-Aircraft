@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------
+# Build-tool working files (Craft Anything / agent session data).
+# Not part of pythonFoil; agent-session.jsonl also holds account IDs.
+# ---------------------------------------------------------------
+agent-session.jsonl
+build-activity.log
+craft.json
+feed.json
+usage.json
+capture/
+checks/
+inbox/
+pinned/
+investigation.cany/
+
+# Development screenshots and design reference pictures
+app/shots/
+reference/
+
+# ---------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+build/
+dist/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---------------------------------------------------------------
+# Editors and operating systems
+# ---------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

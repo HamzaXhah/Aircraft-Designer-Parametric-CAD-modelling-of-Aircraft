@@ -18,3 +18,6 @@ venv/
 
 # Local portfolio documentation (not tracked)
 /docs/full_aircraft_parametric_modelling.md
+
+# Local QA runs (configs, scripts, CAD output, reports)
+/qa_run/
